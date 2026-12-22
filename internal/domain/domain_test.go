@@ -1,17 +1,28 @@
 package domain
 
 import (
+	"bytes"
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jaymart1983/modular-web-app-platform/pkg/auth"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/chat"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/comms"
 	"github.com/jaymart1983/modular-web-app-platform/pkg/config"
 	"github.com/jaymart1983/modular-web-app-platform/pkg/mcp"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/media"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/notify"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/rtc"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/sse"
 )
 
-func TestSummaryRequiresAuth(t *testing.T) {
+func newTestStack(t *testing.T) (*http.ServeMux, *Service, *chat.Service, *comms.Service, *auth.Service) {
+	t.Helper()
 	cfg, err := config.Load(func(k string) (string, bool) {
 		m := map[string]string{
 			"APP_SLUG":          "fitness",
@@ -29,12 +40,101 @@ func TestSummaryRequiresAuth(t *testing.T) {
 	authStore := auth.NewMemoryStore()
 	authSvc := auth.NewService(cfg, authStore, nil)
 	mcpSrv := mcp.NewServer(cfg, mcp.NewMemoryStore(), authSvc, authStore)
-	mux := http.NewServeMux()
-	Register(mux, authSvc, mcpSrv)
+	broker := sse.NewBroker()
+	mediaStore, err := media.NewStore(cfg, t.TempDir(), 25<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatSvc := chat.NewService(broker)
+	commsSvc := comms.NewService(cfg, nil)
+	rtcSvc := rtc.NewService(cfg, broker)
+	notifySvc := notify.NewService(broker, "")
 
+	mux := http.NewServeMux()
+	svc := Register(mux, Dependencies{
+		Config: cfg,
+		Auth:   authSvc,
+		MCP:    mcpSrv,
+		Media:  mediaStore,
+		Chat:   chatSvc,
+		Comms:  commsSvc,
+		RTC:    rtcSvc,
+		Notify: notifySvc,
+	})
+	return mux, svc, chatSvc, commsSvc, authSvc
+}
+
+func TestSummaryRequiresAuth(t *testing.T) {
+	mux, _, _, _, _ := newTestStack(t)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/fitness/summary", nil))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 unauthenticated, got %d", rec.Code)
+	}
+}
+
+func TestInboundSMSRoutesToChatAndTriggersAIDraft(t *testing.T) {
+	_, svc, chatSvc, commsSvc, _ := newTestStack(t)
+
+	// Register a client profile with a phone number (ai_auto_reply defaults to false -> draft).
+	client := svc.ensureProfile(&auth.User{
+		ID:          "client-1",
+		Email:       "client@example.com",
+		DisplayName: "Jamie",
+		Role:        "user",
+	})
+	svc.mu.Lock()
+	svc.profiles[client.UserID].PhoneNumber = "+15551234567"
+	svc.mu.Unlock()
+
+	commsSvc.SimulateInbound(context.Background(), comms.InboundMessage{
+		Channel:  comms.ChannelSMS,
+		Provider: "telnyx",
+		From:     "+15551234567",
+		Body:     "Finished my water goal, can we adjust squats today?",
+	})
+
+	// Wait briefly for async hooks to post message + AI draft.
+	deadline := time.Now().Add(2 * time.Second)
+	rooms := chatSvc.ListRoomsForUser("client-1", true)
+	if len(rooms) == 0 {
+		t.Fatal("expected coaching room to exist")
+	}
+	roomID := rooms[0].ID
+
+	var msgs []*chat.Message
+	for time.Now().Before(deadline) {
+		msgs = chatSvc.ListMessages(roomID, true)
+		if len(msgs) >= 2 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if len(msgs) < 2 {
+		t.Fatalf("expected client SMS message + AI draft reply, got %d message(s)", len(msgs))
+	}
+	if msgs[0].Channel != "sms" || msgs[0].SenderRole != "client" {
+		t.Fatalf("unexpected first message: %+v", msgs[0])
+	}
+	if msgs[1].Status != "draft" || !msgs[1].AIGenerated {
+		t.Fatalf("expected second message to be an AI draft, got: %+v", msgs[1])
+	}
+}
+
+func TestEquipmentScanAndFormCheckFallback(t *testing.T) {
+	_, svc, _, _, _ := newTestStack(t)
+	detected, err := svc.gemini.AnalyzeEquipmentMedia(context.Background(), nil, "home garage gym")
+	if err != nil || len(detected) == 0 {
+		t.Fatalf("expected detected equipment items, got %v, err=%v", detected, err)
+	}
+	eval, err := svc.gemini.EvaluateFormMedia(context.Background(), "Goblet Squat", []string{"chest up"}, "felt good", nil)
+	if err != nil || !strings.Contains(eval, "Goblet Squat") {
+		t.Fatalf("unexpected form evaluation: %q, err=%v", eval, err)
+	}
+
+	// Verify JSON serialization of workout starter library.
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(svc.workouts); err != nil {
+		t.Fatalf("encode workouts: %v", err)
 	}
 }

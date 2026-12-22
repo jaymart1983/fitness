@@ -1,35 +1,91 @@
 # Fitness — Access & Operations Guide
 
-*(Upload/update this document in the app's Google Drive folder for easy review — NEVER paste actual secret values here.)*
+> **Security Note:** This guide contains **zero secret values** — only URLs, webhook paths, OAuth redirect URIs, and required host environment variable names (`chmod 600`).
 
-## 1. Live URLs
-- **Production UI:** `https://fitness.<domain>`
-- **Preview UI:** `https://fitness-preview.<domain>`
-- **MCP Endpoint:** `https://fitness.<domain>/mcp`
-- **Health Check:** `https://fitness.<domain>/healthz`
+---
 
-## 2. UI Routes & Access
+## 1. Live URLs & Endpoints
+
+| Purpose | URL |
+|---|---|
+| **Production PWA** | `https://fitness.example.com` |
+| **Preview / Testing PWA** | `https://fitness-preview.example.com` |
+| **MCP Endpoint (Streamable HTTP)** | `https://fitness.example.com/mcp` |
+| **Health Check** | `https://fitness.example.com/healthz` |
+| **Telnyx Inbound SMS/WhatsApp Webhook** | `https://fitness.example.com/webhooks/comms/sms` |
+| **Resend Inbound Email Webhook** | `https://fitness.example.com/webhooks/comms/email` |
+| **WebRTC Signaling WebSocket** | `wss://fitness.example.com/ws/rtc/{callID}` |
+
+---
+
+## 2. Key UI Routes & Capabilities
+
 | Route | Purpose |
 |---|---|
-| `/` | Main Fitness workspace |
-| `/assistant` | AI Threads & Confirm/Deny action approvals |
-| `/settings` | Theme picker, Connected AI & MCP Clients, Personal Access Tokens |
+| `/` | Dashboard, role switcher (`Trainer` / `Client`), upcoming sessions, live video call button |
+| `/workouts` | Workout Library + **Multi-Clip Video Studio** (record/import clips, stitch, trim, timed text overlays, voiceover, export) |
+| `/programs` | Multi-week training programs & client calendar scheduler |
+| `/equipment` | **Zero-Typing Client Equipment Profile** (upload gym photos/walkthrough video → Gemini multimodal parses equipment) |
+| `/chat` | Real-time Trainer↔Client Chat (with SMS/Email reply sync), **Trainer AI Copilot** (draft-and-approve + per-client auto-reply toggle), and **Form Check Uploads & AI Evaluation** |
+| `/reminders` | Recurring SMS (Telnyx), Email (Resend), and PWA Push reminders for sessions, hydration, and nutrition |
+| `/settings` | Connected AI & MCP Clients, Personal Access Tokens (`fitness_pat_*`) |
 
-## 3. Google Cloud OAuth Checklist
-- Authorized Redirect URI (Prod): `https://fitness.<domain>/auth/google/callback`
-- Authorized Redirect URI (Preview): `https://fitness-preview.<domain>/auth/google/callback`
+---
 
-## 4. Cloudflare Tunnel Checklist
-- Public Hostname: `fitness.<domain>` → Service: `http://app:8080`
-- Cache Bypass: `/mcp`, `/auth/*`, `/authorize`, `/token`, `/register`, `/.well-known/*`, `/api/*`
-- Cloudflare Access: **OFF** on `/mcp` and `/.well-known/*`
+## 3. Google Cloud OAuth Setup
 
-## 5. Required Host Environment Variables (`chmod 600`)
-- `FITNESS_APP_URL`
-- `FITNESS_SESSION_SECRET`
-- `FITNESS_GOOGLE_CLIENT_ID`
-- `FITNESS_GOOGLE_CLIENT_SECRET`
-- `FITNESS_CLOUDFLARE_TUNNEL_TOKEN`
-- `FITNESS_AUTH_ALLOWED_EMAILS`
-- `FITNESS_AUTH_ADMIN_EMAILS`
-- `FITNESS_DB_PASSWORD` / `FITNESS_DB_APP_PASSWORD`
+Create a dedicated Web OAuth Client ID in your shared Google Cloud Project:
+- **Authorized JavaScript Origin:** `https://fitness.example.com`
+- **Authorized Redirect URIs:**
+  - `https://fitness.example.com/auth/google/callback`
+  - `https://fitness-preview.example.com/auth/google/callback`
+
+---
+
+## 4. Cloudflare Tunnel & Rules Checklist
+
+- **Tunnel Ingress:** `fitness.example.com` → `http://app:8080` (zero published host ports)
+- **Cache Bypass Paths:** `/mcp`, `/auth/*`, `/authorize`, `/token`, `/register`, `/revoke`, `/.well-known/*`, `/api/*`, `/api/events/stream`, `/ws/*`, `/webhooks/*`
+- **Cloudflare Access:** Do NOT place Cloudflare Access in front of `/mcp`, `/.well-known/*`, or `/webhooks/*`
+- **Cloudflare Calls TURN (Optional for strict gym Wi-Fi):** Create a TURN Key in Cloudflare Dashboard → Calls → TURN, then set `FITNESS_RTC_TURN_TOKEN_ID` and `FITNESS_RTC_TURN_API_TOKEN`
+
+---
+
+## 5. Required Host Environment Variables (`/mnt/user/appdata/fitness/env/fitness.env`, `chmod 600`)
+
+```bash
+FITNESS_APP_URL=https://fitness.example.com
+FITNESS_SESSION_SECRET=          # >= 32 random bytes
+FITNESS_GOOGLE_CLIENT_ID=
+FITNESS_GOOGLE_CLIENT_SECRET=
+FITNESS_AUTH_ALLOWED_EMAILS=     # Seed from /path/to/auth-allowlist.env + trainer email
+FITNESS_AUTH_ADMIN_EMAILS=
+FITNESS_DB_PASSWORD=             # fitness_owner (migrations & backups)
+FITNESS_DB_APP_PASSWORD=         # fitness_app (least-privilege runtime)
+FITNESS_CLOUDFLARE_TUNNEL_TOKEN=
+FITNESS_GEMINI_API_KEY=          # Multimodal equipment scan, form check & trainer AI drafts
+
+# Omnichannel Two-Way Messaging (Telnyx SMS/WhatsApp + Resend Email)
+FITNESS_COMMS_SMS_PROVIDER=telnyx
+FITNESS_TELNYX_API_KEY=
+FITNESS_TELNYX_FROM_NUMBER=      # E.164 e.g. +15551234567
+FITNESS_TELNYX_WEBHOOK_SECRET=
+FITNESS_COMMS_EMAIL_PROVIDER=resend
+FITNESS_RESEND_API_KEY=
+FITNESS_RESEND_FROM_EMAIL=       # e.g. coach@fitness.example.com
+FITNESS_RESEND_WEBHOOK_SECRET=
+
+# Optional WebRTC TURN (Cloudflare Calls TURN)
+FITNESS_RTC_TURN_TOKEN_ID=
+FITNESS_RTC_TURN_API_TOKEN=
+```
+
+---
+
+## 6. Unraid Deployment & Backup Paths
+
+- **Compose Stack:** `/mnt/user/appdata/fitness/ops/compose.yml`
+- **Env File (`chmod 600`):** `/mnt/user/appdata/fitness/env/fitness.env`
+- **NVMe Postgres Data:** `/mnt/cache/appdata/fitness/pgdata`
+- **SSD Media (Workout Videos & Form Checks):** `/mnt/main/data/fitness`
+- **Backups:** `/mnt/main/backups/fitness`

@@ -15,7 +15,7 @@ services:
       retries: 5
 
   app:
-    image: ghcr.io/OWNER/fitness:main
+    image: ghcr.io/jaymart1983/fitness:main
     restart: unless-stopped
     depends_on:
       db:
@@ -35,6 +35,16 @@ services:
       AUTH_SESSION_DAYS: ${FITNESS_AUTH_SESSION_DAYS:-60}
       DATABASE_URL: postgres://fitness_app:${FITNESS_DB_APP_PASSWORD:?}@db:5432/fitness?sslmode=disable
       GEMINI_API_KEY: ${FITNESS_GEMINI_API_KEY:-}
+      COMMS_SMS_PROVIDER: ${FITNESS_COMMS_SMS_PROVIDER:-telnyx}
+      COMMS_EMAIL_PROVIDER: ${FITNESS_COMMS_EMAIL_PROVIDER:-resend}
+      TELNYX_API_KEY: ${FITNESS_TELNYX_API_KEY:-}
+      TELNYX_FROM_NUMBER: ${FITNESS_TELNYX_FROM_NUMBER:-}
+      TELNYX_WEBHOOK_SECRET: ${FITNESS_TELNYX_WEBHOOK_SECRET:-}
+      RESEND_API_KEY: ${FITNESS_RESEND_API_KEY:-}
+      RESEND_FROM_EMAIL: ${FITNESS_RESEND_FROM_EMAIL:-}
+      RESEND_WEBHOOK_SECRET: ${FITNESS_RESEND_WEBHOOK_SECRET:-}
+      RTC_TURN_TOKEN_ID: ${FITNESS_RTC_TURN_TOKEN_ID:-}
+      RTC_TURN_API_TOKEN: ${FITNESS_RTC_TURN_API_TOKEN:-}
       MEDIA_DIR: /data/media
     volumes:
       - /mnt/main/data/fitness:/data/media

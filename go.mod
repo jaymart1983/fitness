@@ -14,5 +14,3 @@ require (
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
 )
-
-replace github.com/jaymart1983/modular-web-app-platform => /home/antigravity/jaymart1983/modular-web-app-platform

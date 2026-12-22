@@ -8,19 +8,19 @@ import (
 
 	"github.com/jaymart1983/fitness/internal/domain"
 	"github.com/jaymart1983/fitness/web"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/auth"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/config"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/db"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/mcp"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/server"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/sse"
 	"github.com/jaymart1983/modular-web-app-platform/pkg/aithread"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/jobs"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/notify"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/media"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/auth"
 	"github.com/jaymart1983/modular-web-app-platform/pkg/chat"
 	"github.com/jaymart1983/modular-web-app-platform/pkg/comms"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/config"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/db"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/jobs"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/mcp"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/media"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/notify"
 	"github.com/jaymart1983/modular-web-app-platform/pkg/rtc"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/server"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/sse"
 )
 
 func main() {
@@ -56,34 +56,54 @@ func main() {
 	mux := http.NewServeMux()
 	authSvc.RegisterRoutes(mux)
 	mcpSrv.RegisterRoutes(mux)
+
 	broker := sse.NewBroker()
 	broker.RegisterRoutes(mux, authSvc)
+
 	var aiProvider aithread.Provider = &aithread.EchoProvider{}
 	if cfg.GeminiAPIKey != "" {
 		aiProvider = aithread.NewGeminiProvider(cfg.GeminiAPIKey, cfg.GeminiModel)
 	}
-	aiSvc := aithread.NewService(aiProvider, broker, "You are the assistant for Fitness.")
+	aiSvc := aithread.NewService(aiProvider, broker, "You are the coaching AI assistant for Fitness. Help trainers evaluate form, build programs from available client equipment, and draft encouraging client messages.")
 	aiSvc.RegisterRoutes(mux, authSvc)
+
 	notifySvc := notify.NewService(broker, cfg.VAPIDPublicKey)
 	notifySvc.RegisterRoutes(mux, authSvc)
+
 	sched := jobs.NewScheduler(logger)
 	sched.RegisterRoutes(mux, authSvc)
-	sched.Start(ctx)
-	mediaStore, err := media.NewStore(cfg, cfg.MediaDir, 100<<20)
+
+	mediaStore, err := media.NewStore(cfg, cfg.MediaDir, 150<<20)
 	if err != nil {
 		logger.Error("failed to initialize media store", "err", err)
 		os.Exit(1)
 	}
 	mediaStore.RegisterRoutes(mux, authSvc)
+
 	chatSvc := chat.NewService(broker)
 	chatSvc.RegisterRoutes(mux, authSvc)
+
 	commsSvc := comms.NewService(cfg, logger)
 	commsSvc.RegisterRoutes(mux, authSvc)
+
 	rtcSvc := rtc.NewService(cfg, broker)
 	rtcSvc.RegisterRoutes(mux, authSvc)
 
-	// Register custom domain HTTP routes and MCP tools.
-	domain.Register(mux, authSvc, mcpSrv)
+	// Register Fitness domain routes, AI workflows, reminder jobs, and MCP tools.
+	domain.Register(mux, domain.Dependencies{
+		Config:    cfg,
+		Auth:      authSvc,
+		MCP:       mcpSrv,
+		Media:     mediaStore,
+		Chat:      chatSvc,
+		Comms:     commsSvc,
+		RTC:       rtcSvc,
+		Notify:    notifySvc,
+		Scheduler: sched,
+		Logger:    logger,
+	})
+
+	sched.Start(ctx)
 
 	if err := server.ListenAndServe(ctx, server.Options{
 		Config: cfg,
