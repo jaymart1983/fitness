@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      (function () {
+        try {
+          var s = localStorage.getItem('color-scheme');
+          var m = document.querySelector('meta[name="color-scheme"]');
+          if (m) m.content = s === 'light' || s === 'dark' ? s : 'light dark';
+          var a = localStorage.getItem('mwap-accent');
+          if (a && /^(teal|blue|violet|emerald|amber|rose)$/.test(a)) document.documentElement.dataset.accent = a;
+        } catch (_) {}
+      })();
+    </script>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>Fitness</title>
+    %sveltekit.head%
+  </head>
+  <body>
+    <div style="display: contents">%sveltekit.body%</div>
+  </body>
+</html>

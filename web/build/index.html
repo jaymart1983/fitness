@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      (function () {
+        try {
+          var s = localStorage.getItem('color-scheme');
+          var m = document.querySelector('meta[name="color-scheme"]');
+          if (m) m.content = s === 'light' || s === 'dark' ? s : 'light dark';
+          var a = localStorage.getItem('mwap-accent');
+          if (a && /^(teal|blue|violet|emerald|amber|rose)$/.test(a)) document.documentElement.dataset.accent = a;
+        } catch (_) {}
+      })();
+    </script>
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <title>Fitness</title>
+    
+		<link rel="modulepreload" href="/_app/immutable/entry/start.BlSRDhhJ.js">
+		<link rel="modulepreload" href="/_app/immutable/chunks/DkFpxjd0.js">
+		<link rel="modulepreload" href="/_app/immutable/chunks/RqByd200.js">
+		<link rel="modulepreload" href="/_app/immutable/chunks/BiRXZeb2.js">
+		<link rel="modulepreload" href="/_app/immutable/entry/app.D7TaBZOL.js">
+		<link rel="modulepreload" href="/_app/immutable/chunks/CrR9L6RJ.js">
+		<link rel="modulepreload" href="/_app/immutable/chunks/DqocVval.js">
+		<link rel="modulepreload" href="/_app/immutable/chunks/D72qKxYO.js">
+  </head>
+  <body>
+    <div style="display: contents">
+			<script>
+				{
+					__sveltekit_ywxi2j = {
+						base: ""
+					};
+
+					const element = document.currentScript.parentElement;
+
+					Promise.all([
+						import("/_app/immutable/entry/start.BlSRDhhJ.js"),
+						import("/_app/immutable/entry/app.D7TaBZOL.js")
+					]).then(([kit, app]) => {
+						kit.start(app, element);
+					});
+				}
+			</script>
+		</div>
+  </body>
+</html>

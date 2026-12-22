@@ -1,0 +1,31 @@
+@layer tokens, base, components, layout, pages, overrides;
+
+@layer tokens {
+  :root {
+    color-scheme: light dark;
+    &:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
+    &:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
+
+    --bg: light-dark(#f5f6f8, #0b1220);
+    --surface: light-dark(#ffffff, #131c2e);
+    --surface-raised: light-dark(#ffffff, #19243b);
+    --surface-subtle: light-dark(#eceff4, #101828);
+    --border: light-dark(#767e8c, #5c6b84);
+    --border-subtle: light-dark(#d4d9e2, #25334d);
+    --text: light-dark(#111827, #f1f5f9);
+    --text-muted: light-dark(#475569, #a9b6c9);
+    --accent: light-dark(#0f766e, #2dd4bf);
+    --accent-ink: light-dark(#ffffff, #04131c);
+    --r-md: 10px;
+    --r-lg: 14px;
+    --sp-3: 12px;
+    --sp-4: 16px;
+    --touch: 44px;
+    --font-sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  }
+}
+
+@layer base {
+  html, body { margin: 0; font-family: var(--font-sans); background: var(--bg); color: var(--text); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+}

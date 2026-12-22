@@ -1,0 +1,97 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"os"
+
+	"github.com/jaymart1983/fitness/internal/domain"
+	"github.com/jaymart1983/fitness/web"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/auth"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/config"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/db"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/mcp"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/server"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/sse"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/aithread"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/jobs"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/notify"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/media"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/chat"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/comms"
+	"github.com/jaymart1983/modular-web-app-platform/pkg/rtc"
+)
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	ctx := context.Background()
+
+	cfg, err := config.LoadFromEnv()
+	if err != nil {
+		logger.Error("invalid configuration", "err", err)
+		os.Exit(1)
+	}
+
+	var authStore auth.Store
+	var mcpStore mcp.Store
+	if cfg.DatabaseURL != "" {
+		pool, err := db.Open(ctx, cfg.DatabaseURL)
+		if err != nil {
+			logger.Error("failed to open database", "err", err)
+			os.Exit(1)
+		}
+		defer pool.Close()
+		authStore = auth.NewPostgresStore(pool)
+		mcpStore = mcp.NewPostgresStore(pool)
+	} else {
+		logger.Warn("DATABASE_URL unset; running with ephemeral in-memory auth/mcp store")
+		authStore = auth.NewMemoryStore()
+		mcpStore = mcp.NewMemoryStore()
+	}
+
+	authSvc := auth.NewService(cfg, authStore, nil)
+	mcpSrv := mcp.NewServer(cfg, mcpStore, authSvc, authStore)
+
+	mux := http.NewServeMux()
+	authSvc.RegisterRoutes(mux)
+	mcpSrv.RegisterRoutes(mux)
+	broker := sse.NewBroker()
+	broker.RegisterRoutes(mux, authSvc)
+	var aiProvider aithread.Provider = &aithread.EchoProvider{}
+	if cfg.GeminiAPIKey != "" {
+		aiProvider = aithread.NewGeminiProvider(cfg.GeminiAPIKey, cfg.GeminiModel)
+	}
+	aiSvc := aithread.NewService(aiProvider, broker, "You are the assistant for Fitness.")
+	aiSvc.RegisterRoutes(mux, authSvc)
+	notifySvc := notify.NewService(broker, cfg.VAPIDPublicKey)
+	notifySvc.RegisterRoutes(mux, authSvc)
+	sched := jobs.NewScheduler(logger)
+	sched.RegisterRoutes(mux, authSvc)
+	sched.Start(ctx)
+	mediaStore, err := media.NewStore(cfg, cfg.MediaDir, 100<<20)
+	if err != nil {
+		logger.Error("failed to initialize media store", "err", err)
+		os.Exit(1)
+	}
+	mediaStore.RegisterRoutes(mux, authSvc)
+	chatSvc := chat.NewService(broker)
+	chatSvc.RegisterRoutes(mux, authSvc)
+	commsSvc := comms.NewService(cfg, logger)
+	commsSvc.RegisterRoutes(mux, authSvc)
+	rtcSvc := rtc.NewService(cfg, broker)
+	rtcSvc.RegisterRoutes(mux, authSvc)
+
+	// Register custom domain HTTP routes and MCP tools.
+	domain.Register(mux, authSvc, mcpSrv)
+
+	if err := server.ListenAndServe(ctx, server.Options{
+		Config: cfg,
+		Mux:    mux,
+		WebFS:  web.StaticFS(),
+		Logger: logger,
+	}); err != nil {
+		logger.Error("server exited with error", "err", err)
+		os.Exit(1)
+	}
+}

@@ -1,0 +1,49 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: fitness
+      POSTGRES_USER: fitness_owner
+      POSTGRES_PASSWORD: ${FITNESS_DB_PASSWORD:?}
+    volumes:
+      - /mnt/cache/appdata/fitness/pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fitness_owner -d fitness"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    image: ghcr.io/OWNER/fitness:main
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      APP_SLUG: fitness
+      APP_NAME: "Fitness"
+      APP_PUBLIC_ORIGIN: ${FITNESS_APP_URL:?}
+      APP_SESSION_KEY: ${FITNESS_SESSION_SECRET:?}
+      GOOGLE_CLIENT_ID: ${FITNESS_GOOGLE_CLIENT_ID:?}
+      GOOGLE_CLIENT_SECRET: ${FITNESS_GOOGLE_CLIENT_SECRET:?}
+      AUTH_ALLOWED_EMAILS: ${FITNESS_AUTH_ALLOWED_EMAILS:?}
+      AUTH_ADMIN_EMAILS: ${FITNESS_AUTH_ADMIN_EMAILS:?}
+      AUTH_SESSION_DAYS: ${FITNESS_AUTH_SESSION_DAYS:-60}
+      DATABASE_URL: postgres://fitness_app:${FITNESS_DB_APP_PASSWORD:?}@db:5432/fitness?sslmode=disable
+      GEMINI_API_KEY: ${FITNESS_GEMINI_API_KEY:-}
+      MEDIA_DIR: /data/media
+    volumes:
+      - /mnt/main/data/fitness:/data/media
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    depends_on:
+      - app
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${FITNESS_CLOUDFLARE_TUNNEL_TOKEN:?}

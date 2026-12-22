@@ -1,0 +1,11 @@
+/bin/
+*.test
+*.out
+node_modules/
+web/.svelte-kit/
+web/build/*
+!web/build/index.html
+.env
+.env.*
+!ops/env/*.env.example
+.DS_Store
