@@ -127,7 +127,7 @@
     ></textarea>
     <div class="row">
       <label class="row"><input type="checkbox" bind:checked={useSMS} /> SMS (Telnyx)</label>
-      <label class="row"><input type="checkbox" bind:checked={useEmail} /> Email (Resend)</label>
+      <label class="row"><input type="checkbox" bind:checked={useEmail} /> Email (Telnyx)</label>
       <label class="row"><input type="checkbox" bind:checked={usePush} /> PWA Push</label>
       <button type="submit" class="mwap-btn mwap-btn-primary">Create Reminder</button>
     </div>

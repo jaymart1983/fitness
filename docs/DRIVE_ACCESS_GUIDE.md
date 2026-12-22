@@ -13,7 +13,7 @@
 | **MCP Endpoint (Streamable HTTP)** | `https://fitness.example.com/mcp` |
 | **Health Check** | `https://fitness.example.com/healthz` |
 | **Telnyx Inbound SMS/WhatsApp Webhook** | `https://fitness.example.com/webhooks/comms/sms` |
-| **Resend Inbound Email Webhook** | `https://fitness.example.com/webhooks/comms/email` |
+| **Telnyx Inbound Email Webhook (`email.received`)** | `https://fitness.example.com/webhooks/comms/email` |
 | **WebRTC Signaling WebSocket** | `wss://fitness.example.com/ws/rtc/{callID}` |
 
 ---
@@ -26,8 +26,8 @@
 | `/workouts` | Workout Library + **Multi-Clip Video Studio** (record/import clips, stitch, trim, timed text overlays, voiceover, export) |
 | `/programs` | Multi-week training programs & client calendar scheduler |
 | `/equipment` | **Zero-Typing Client Equipment Profile** (upload gym photos/walkthrough video → Gemini multimodal parses equipment) |
-| `/chat` | Real-time Trainer↔Client Chat (with SMS/Email reply sync), **Trainer AI Copilot** (draft-and-approve + per-client auto-reply toggle), and **Form Check Uploads & AI Evaluation** |
-| `/reminders` | Recurring SMS (Telnyx), Email (Resend), and PWA Push reminders for sessions, hydration, and nutrition |
+| `/chat` | Real-time Trainer↔Client Chat (with Telnyx SMS/Email/WhatsApp reply sync), **Trainer AI Copilot** (draft-and-approve + per-client auto-reply toggle), and **Form Check Uploads & AI Evaluation** |
+| `/reminders` | Recurring SMS, Email (All-in-One Telnyx), and PWA Push reminders for sessions, hydration, and nutrition |
 | `/settings` | Connected AI & MCP Clients, Personal Access Tokens (`fitness_pat_*`) |
 
 ---
@@ -65,15 +65,13 @@ FITNESS_DB_APP_PASSWORD=         # fitness_app (least-privilege runtime)
 FITNESS_CLOUDFLARE_TUNNEL_TOKEN=
 FITNESS_GEMINI_API_KEY=          # Multimodal equipment scan, form check & trainer AI drafts
 
-# Omnichannel Two-Way Messaging (Telnyx SMS/WhatsApp + Resend Email)
+# All-in-One Telnyx (SMS, MMS, WhatsApp, and Email under 1 API key)
 FITNESS_COMMS_SMS_PROVIDER=telnyx
+FITNESS_COMMS_EMAIL_PROVIDER=telnyx
 FITNESS_TELNYX_API_KEY=
 FITNESS_TELNYX_FROM_NUMBER=      # E.164 e.g. +15551234567
-FITNESS_TELNYX_WEBHOOK_SECRET=
-FITNESS_COMMS_EMAIL_PROVIDER=resend
-FITNESS_RESEND_API_KEY=
-FITNESS_RESEND_FROM_EMAIL=       # e.g. coach@fitness.example.com
-FITNESS_RESEND_WEBHOOK_SECRET=
+FITNESS_TELNYX_FROM_EMAIL=       # e.g. coach@fitness.example.com
+FITNESS_TELNYX_PUBLIC_KEY=       # Ed25519 Public Key from Telnyx Mission Control -> Keys & Credentials
 
 # Optional WebRTC TURN (Cloudflare Calls TURN)
 FITNESS_RTC_TURN_TOKEN_ID=
