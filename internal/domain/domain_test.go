@@ -138,3 +138,54 @@ func TestEquipmentScanAndFormCheckFallback(t *testing.T) {
 		t.Fatalf("encode workouts: %v", err)
 	}
 }
+
+func TestMultiTrainerSharingAndEquipmentFilter(t *testing.T) {
+	_, svc, _, _, _ := newTestStack(t)
+
+	trainerA := svc.ensureProfile(&auth.User{ID: "trainer-a", Email: "a@example.com", DisplayName: "Coach A", Role: "admin"})
+	trainerB := svc.ensureProfile(&auth.User{ID: "trainer-b", Email: "b@example.com", DisplayName: "Coach B", Role: "admin"})
+
+	// Trainer A creates Client 1 (auto-assigned to Trainer A).
+	svc.mu.Lock()
+	svc.profiles["cli-1"] = &Profile{
+		UserID:      "cli-1",
+		DisplayName: "Jordan",
+		Role:        "client",
+		TrainerID:   trainerA.UserID,
+		StatusBadge: "On Track",
+	}
+	svc.equipment["eq-1"] = &EquipmentItem{
+		ID:       "eq-1",
+		ClientID: "cli-1",
+		Name:     "Adjustable Dumbbells",
+		Category: "Free Weights",
+	}
+	svc.mu.Unlock()
+
+	if !svc.canAccessClient(trainerA, "cli-1") {
+		t.Fatal("managing trainer A must have access to cli-1")
+	}
+	if svc.canAccessClient(trainerB, "cli-1") {
+		t.Fatal("unshared trainer B must NOT have access to cli-1")
+	}
+
+	// Share cli-1 with Trainer B.
+	svc.mu.Lock()
+	svc.profiles["cli-1"].SharedWithTrainerIDs = []string{trainerB.UserID}
+	svc.mu.Unlock()
+	if !svc.canAccessClient(trainerB, "cli-1") {
+		t.Fatal("shared trainer B should now have access to cli-1")
+	}
+
+	// Verify equipment matching: client has Dumbbells (no Bench), so RDL + Push-Up match, Incline Press (needs Bench) does not!
+	clientEquip := []*EquipmentItem{{Name: "Adjustable Dumbbells", Category: "Free Weights"}}
+	if !workoutMatchesClientEquipment(svc.workouts["wkt-db-rdl"], clientEquip) {
+		t.Fatal("expected Dumbbell RDL to match Adjustable Dumbbells")
+	}
+	if !workoutMatchesClientEquipment(svc.workouts["wkt-bodyweight-pushup"], clientEquip) {
+		t.Fatal("expected bodyweight Push-Up to always match")
+	}
+	if workoutMatchesClientEquipment(svc.workouts["wkt-incline-press"], clientEquip) {
+		t.Fatal("expected Incline Dumbbell Press (requires Bench) to NOT match without a bench")
+	}
+}

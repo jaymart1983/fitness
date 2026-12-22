@@ -1,5 +1,6 @@
 <script lang="ts">
   import { apiFetch } from '$lib/mwap/api.js';
+  import { workspace } from '$lib/fitness.svelte.js';
   import VideoTimelineEditor, { type ExportResult } from '$lib/mwap/components/VideoTimelineEditor.svelte';
 
   interface Workout {
@@ -15,9 +16,10 @@
   }
 
   let workouts = $state<Workout[]>([]);
+  let filterByClientEquip = $state(true);
+  let clientEquipCount = $state(0);
   let showStudio = $state(false);
 
-  // Workout metadata form
   let title = $state('');
   let description = $state('');
   let category = $state('Strength');
@@ -30,9 +32,18 @@
   let saving = $state(false);
   let statusMsg = $state('');
 
-  async function loadWorkouts() {
-    const res = await apiFetch<{ workouts: Workout[] }>('/api/fitness/workouts');
+  async function loadWorkouts(clientId: string, matchEquip: boolean) {
+    const qs =
+      clientId && matchEquip
+        ? `?client_id=${encodeURIComponent(clientId)}&match_equipment=1`
+        : '';
+    const res = await apiFetch<{
+      workouts: Workout[];
+      filtered_by_client: boolean;
+      equipment_count: number;
+    }>(`/api/fitness/workouts${qs}`);
     workouts = res.workouts ?? [];
+    clientEquipCount = res.equipment_count ?? 0;
   }
 
   async function uploadBlob(blob: Blob): Promise<string> {
@@ -89,7 +100,7 @@
       editProjectJson = {};
       showStudio = false;
       statusMsg = 'Workout saved to library!';
-      await loadWorkouts();
+      await loadWorkouts(workspace.selectedClientId ?? '', filterByClientEquip);
     } finally {
       saving = false;
     }
@@ -97,32 +108,56 @@
 
   async function deleteWorkout(id: string) {
     await apiFetch(`/api/fitness/workouts/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    await loadWorkouts();
+    await loadWorkouts(workspace.selectedClientId ?? '', filterByClientEquip);
   }
 
   $effect(() => {
-    void loadWorkouts();
+    const cid = workspace.isTrainer ? (workspace.selectedClientId ?? '') : '';
+    void loadWorkouts(cid, filterByClientEquip);
   });
 </script>
 
 <div class="stack">
   <section class="mwap-card row" style="justify-content:space-between;">
     <div>
-      <h1 style="margin:0;">Workout Library &amp; Video Studio</h1>
+      <h1 style="margin:0;">
+        {#if workspace.isTrainer && workspace.selectedClient}
+          Workouts for {workspace.selectedClient.display_name}
+        {:else}
+          Workout Library &amp; Video Studio
+        {/if}
+      </h1>
       <p class="muted" style="margin:0.2rem 0 0;">
-        Record multi-clip demos, stitch &amp; trim, add coaching text overlays + voiceover, and save to your reusable library.
+        {#if workspace.isTrainer && workspace.selectedClient && filterByClientEquip}
+          Filtered to match {workspace.selectedClient.display_name}'s {clientEquipCount} available equipment item(s) + bodyweight exercises.
+        {:else}
+          Record multi-clip demos, stitch &amp; trim, add coaching text overlays + voiceover, and save to your reusable library.
+        {/if}
       </p>
     </div>
-    <button type="button" class="mwap-btn mwap-btn-primary" onclick={() => (showStudio = !showStudio)}>
-      {showStudio ? 'Close Studio' : '+ Create / Record Workout'}
-    </button>
+    <div class="row">
+      {#if workspace.isTrainer && workspace.selectedClient}
+        <button
+          type="button"
+          class="mwap-btn"
+          onclick={() => (filterByClientEquip = !filterByClientEquip)}
+        >
+          {filterByClientEquip ? 'Show All Library Workouts' : 'Filter by Client Equipment'}
+        </button>
+      {/if}
+      {#if workspace.isTrainer}
+        <button type="button" class="mwap-btn mwap-btn-primary" onclick={() => (showStudio = !showStudio)}>
+          {showStudio ? 'Close Studio' : '+ Create / Record Workout'}
+        </button>
+      {/if}
+    </div>
   </section>
 
   {#if statusMsg}
     <p class="muted">{statusMsg}</p>
   {/if}
 
-  {#if showStudio}
+  {#if showStudio && workspace.isTrainer}
     <VideoTimelineEditor onExport={handleStudioExport} />
 
     <form class="mwap-card stack" onsubmit={saveWorkout}>
@@ -145,7 +180,7 @@
           </select>
         </label>
         <label class="stack">
-          <span>Required Equipment (comma-separated)</span>
+          <span>Required Equipment (comma-separated, leave blank for bodyweight)</span>
           <input class="mwap-input" placeholder="Dumbbells, Bench" bind:value={equipText} />
         </label>
       </div>
@@ -168,45 +203,59 @@
     </form>
   {/if}
 
-  <section class="grid-2">
-    {#each workouts as wkt (wkt.id)}
-      <article class="mwap-card stack">
-        <div class="row" style="justify-content:space-between;">
-          <strong>{wkt.title}</strong>
-          <span class="pill">{wkt.category} · {wkt.difficulty}</span>
-        </div>
-        {#if wkt.video_asset_id}
-          <video
-            src="/api/media/{encodeURIComponent(wkt.video_asset_id)}"
-            poster={wkt.thumbnail_asset_id ? `/api/media/${encodeURIComponent(wkt.thumbnail_asset_id)}` : undefined}
-            controls
-            playsinline
-            class="wkt-video"
-          >
-            <track kind="captions" />
-          </video>
-        {/if}
-        {#if wkt.description}
-          <p class="muted" style="margin:0;">{wkt.description}</p>
-        {/if}
-        {#if wkt.coaching_cues && wkt.coaching_cues.length > 0}
-          <ul class="cues-list">
-            {#each wkt.coaching_cues as cue, idx (idx)}
-              <li>{cue}</li>
-            {/each}
-          </ul>
-        {/if}
-        <div class="row" style="justify-content:space-between;">
-          <div class="row">
-            {#each wkt.required_equipment ?? [] as eq (eq)}
-              <span class="pill">{eq}</span>
-            {/each}
+  {#if workouts.length === 0}
+    <section class="mwap-card">
+      <p class="muted" style="margin:0;">
+        No workouts match this client's current equipment yet. Add equipment in <a href="/equipment">Equipment</a> or click "Show All Library Workouts".
+      </p>
+    </section>
+  {:else}
+    <section class="grid-2">
+      {#each workouts as wkt (wkt.id)}
+        <article class="mwap-card stack">
+          <div class="row" style="justify-content:space-between;">
+            <strong>{wkt.title}</strong>
+            <span class="pill">{wkt.category} · {wkt.difficulty}</span>
           </div>
-          <button type="button" class="mwap-btn" onclick={() => deleteWorkout(wkt.id)}>Delete</button>
-        </div>
-      </article>
-    {/each}
-  </section>
+          {#if wkt.video_asset_id}
+            <video
+              src="/api/media/{encodeURIComponent(wkt.video_asset_id)}"
+              poster={wkt.thumbnail_asset_id ? `/api/media/${encodeURIComponent(wkt.thumbnail_asset_id)}` : undefined}
+              controls
+              playsinline
+              class="wkt-video"
+            >
+              <track kind="captions" />
+            </video>
+          {/if}
+          {#if wkt.description}
+            <p class="muted" style="margin:0;">{wkt.description}</p>
+          {/if}
+          {#if wkt.coaching_cues && wkt.coaching_cues.length > 0}
+            <ul class="cues-list">
+              {#each wkt.coaching_cues as cue, idx (idx)}
+                <li>{cue}</li>
+              {/each}
+            </ul>
+          {/if}
+          <div class="row" style="justify-content:space-between;">
+            <div class="row">
+              {#if (wkt.required_equipment ?? []).length === 0}
+                <span class="pill">Bodyweight</span>
+              {:else}
+                {#each wkt.required_equipment ?? [] as eq (eq)}
+                  <span class="pill">{eq}</span>
+                {/each}
+              {/if}
+            </div>
+            {#if workspace.isTrainer}
+              <button type="button" class="mwap-btn" onclick={() => deleteWorkout(wkt.id)}>Delete</button>
+            {/if}
+          </div>
+        </article>
+      {/each}
+    </section>
+  {/if}
 </div>
 
 <style>

@@ -158,6 +158,12 @@
 	}
 
 	$effect(() => {
+		if (initialRoomId && initialRoomId !== activeRoomId) {
+			void selectRoom(initialRoomId);
+		}
+	});
+
+	$effect(() => {
 		void loadRooms();
 		const hub = createStreamHub();
 		const unsub = hub.subscribe((ev) => {

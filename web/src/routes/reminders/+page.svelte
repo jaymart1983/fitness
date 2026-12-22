@@ -1,8 +1,10 @@
 <script lang="ts">
   import { apiFetch } from '$lib/mwap/api.js';
+  import { workspace } from '$lib/fitness.svelte.js';
 
   interface Reminder {
     id: string;
+    client_id: string;
     kind: 'session' | 'hydration' | 'nutrition' | 'checkin';
     title: string;
     message: string;
@@ -28,6 +30,7 @@
   let records = $state<CommsRecord[]>([]);
   let providers = $state<Record<string, string>>({});
 
+  let targetClientId = $state('');
   let kind = $state<'session' | 'hydration' | 'nutrition' | 'checkin'>('hydration');
   let title = $state('');
   let message = $state('');
@@ -36,9 +39,14 @@
   let useEmail = $state(true);
   let usePush = $state(true);
 
-  async function loadAll() {
+  function clientNameFor(cid: string): string {
+    return workspace.myClients.find((c) => c.user_id === cid)?.display_name ?? cid;
+  }
+
+  async function loadAll(clientId: string) {
+    const qs = clientId ? `?client_id=${encodeURIComponent(clientId)}` : '';
     const [remRes, commsRes] = await Promise.all([
-      apiFetch<{ reminders: Reminder[] }>('/api/fitness/reminders'),
+      apiFetch<{ reminders: Reminder[] }>(`/api/fitness/reminders${qs}`),
       apiFetch<{ providers: Record<string, string>; records: CommsRecord[] }>('/api/comms/status')
     ]);
     reminders = remRes.reminders ?? [];
@@ -48,7 +56,8 @@
 
   async function createReminder(e: SubmitEvent) {
     e.preventDefault();
-    if (!title.trim() || !message.trim()) return;
+    const cid = workspace.selectedClientId || targetClientId;
+    if (!title.trim() || !message.trim() || !cid) return;
     const channels: string[] = [];
     if (useSMS) channels.push('sms');
     if (useEmail) channels.push('email');
@@ -57,6 +66,7 @@
     await apiFetch('/api/fitness/reminders', {
       method: 'POST',
       body: JSON.stringify({
+        client_id: cid,
         kind,
         title: title.trim(),
         message: message.trim(),
@@ -67,28 +77,42 @@
     });
     title = '';
     message = '';
-    await loadAll();
+    await loadAll(workspace.effectiveClientId);
   }
 
   async function sendNow(id: string) {
     await apiFetch(`/api/fitness/reminders/${encodeURIComponent(id)}/send-now`, { method: 'POST' });
-    await loadAll();
+    await loadAll(workspace.effectiveClientId);
   }
 
   async function deleteReminder(id: string) {
     await apiFetch(`/api/fitness/reminders/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    await loadAll();
+    await loadAll(workspace.effectiveClientId);
   }
 
   $effect(() => {
-    void loadAll();
+    const cid = workspace.effectiveClientId;
+    if (!targetClientId && workspace.myClients.length > 0) {
+      targetClientId = workspace.myClients[0].user_id;
+    }
+    if (workspace.authenticated) {
+      void loadAll(cid);
+    }
   });
 </script>
 
 <div class="stack">
   <section class="mwap-card row" style="justify-content:space-between;">
     <div>
-      <h1 style="margin:0;">Scheduled SMS &amp; Email Reminders</h1>
+      <h1 style="margin:0;">
+        {#if workspace.isTrainer && workspace.selectedClient}
+          Reminders for {workspace.selectedClient.display_name}
+        {:else if workspace.isTrainer}
+          All Clients' Scheduled Reminders
+        {:else}
+          My Reminders
+        {/if}
+      </h1>
       <p class="muted" style="margin:0.2rem 0 0;">
         Build recurring session, hydration, and nutrition nudges. Client replies route straight to your Chat &amp; AI Assistant.
       </p>
@@ -100,38 +124,56 @@
     </div>
   </section>
 
-  <form class="mwap-card stack" onsubmit={createReminder}>
-    <h2 style="margin:0;">New Reminder</h2>
-    <div class="grid-2">
-      <label class="stack">
-        <span>Category</span>
-        <select class="mwap-input" bind:value={kind}>
-          <option value="session">Workout Session</option>
-          <option value="hydration">Hydration / Water</option>
-          <option value="nutrition">Nutrition / Eating Habits</option>
-          <option value="checkin">Weekly Check-In</option>
-        </select>
-      </label>
-      <label class="stack">
-        <span>Time (24h HH:MM)</span>
-        <input type="time" class="mwap-input" bind:value={scheduleTime} />
-      </label>
-    </div>
-    <input class="mwap-input" required placeholder="Reminder title (e.g. Afternoon Water Check)" bind:value={title} />
-    <textarea
-      class="mwap-input"
-      rows="2"
-      required
-      placeholder="Message (e.g. How many oz of water have you hit so far? Reply with your number!)"
-      bind:value={message}
-    ></textarea>
-    <div class="row">
-      <label class="row"><input type="checkbox" bind:checked={useSMS} /> SMS (Telnyx)</label>
-      <label class="row"><input type="checkbox" bind:checked={useEmail} /> Email (Telnyx)</label>
-      <label class="row"><input type="checkbox" bind:checked={usePush} /> PWA Push</label>
-      <button type="submit" class="mwap-btn mwap-btn-primary">Create Reminder</button>
-    </div>
-  </form>
+  {#if workspace.isTrainer}
+    <form class="mwap-card stack" onsubmit={createReminder}>
+      <h2 style="margin:0;">New Reminder</h2>
+      <div class="grid-2">
+        {#if !workspace.selectedClient}
+          <label class="stack">
+            <span>Select Client</span>
+            <select class="mwap-input" bind:value={targetClientId} required>
+              {#each workspace.myClients as cli (cli.user_id)}
+                <option value={cli.user_id}>{cli.display_name}</option>
+              {/each}
+            </select>
+          </label>
+        {/if}
+        <label class="stack">
+          <span>Category</span>
+          <select class="mwap-input" bind:value={kind}>
+            <option value="session">Workout Session</option>
+            <option value="hydration">Hydration / Water</option>
+            <option value="nutrition">Nutrition / Eating Habits</option>
+            <option value="checkin">Weekly Check-In</option>
+          </select>
+        </label>
+        <label class="stack">
+          <span>Time (24h HH:MM)</span>
+          <input type="time" class="mwap-input" bind:value={scheduleTime} />
+        </label>
+      </div>
+      <input class="mwap-input" required placeholder="Reminder title (e.g. Afternoon Water Check)" bind:value={title} />
+      <textarea
+        class="mwap-input"
+        rows="2"
+        required
+        placeholder="Message (e.g. How many oz of water have you hit so far? Reply with your number!)"
+        bind:value={message}
+      ></textarea>
+      <div class="row">
+        <label class="row"><input type="checkbox" bind:checked={useSMS} /> SMS (Telnyx)</label>
+        <label class="row"><input type="checkbox" bind:checked={useEmail} /> Email (Telnyx / Linked Gmail)</label>
+        <label class="row"><input type="checkbox" bind:checked={usePush} /> PWA Push</label>
+        <button
+          type="submit"
+          class="mwap-btn mwap-btn-primary"
+          disabled={!workspace.selectedClient && !targetClientId}
+        >
+          Create Reminder
+        </button>
+      </div>
+    </form>
+  {/if}
 
   <section class="mwap-card stack">
     <h2 style="margin:0;">Active Reminders ({reminders.length})</h2>
@@ -143,6 +185,9 @@
           <div>
             <div class="row">
               <strong>{rem.title}</strong>
+              {#if workspace.isTrainer && !workspace.selectedClient}
+                <span class="pill">{clientNameFor(rem.client_id)}</span>
+              {/if}
               <span class="pill">{rem.kind}</span>
               <span class="pill">{rem.schedule_time}</span>
               {#each rem.channels as ch (ch)}
@@ -151,32 +196,36 @@
             </div>
             <p class="muted" style="margin:0.25rem 0 0;">{rem.message}</p>
           </div>
-          <div class="row">
-            <button type="button" class="mwap-btn mwap-btn-primary" onclick={() => sendNow(rem.id)}>Send Now</button>
-            <button type="button" class="mwap-btn" onclick={() => deleteReminder(rem.id)}>Delete</button>
-          </div>
+          {#if workspace.isTrainer}
+            <div class="row">
+              <button type="button" class="mwap-btn mwap-btn-primary" onclick={() => sendNow(rem.id)}>Send Now</button>
+              <button type="button" class="mwap-btn" onclick={() => deleteReminder(rem.id)}>Delete</button>
+            </div>
+          {/if}
         </div>
       {/each}
     {/if}
   </section>
 
-  <section class="mwap-card stack">
-    <h2 style="margin:0;">Recent SMS / Email Delivery &amp; Reply Log</h2>
-    {#if records.length === 0}
-      <p class="muted">No messages sent or received yet.</p>
-    {:else}
-      {#each records as rec (rec.id)}
-        <div class="row" style="justify-content:space-between;border-bottom:1px solid var(--border-subtle);padding:0.45rem 0;">
-          <div>
-            <span class="pill">{rec.direction}</span>
-            <span class="pill">{rec.channel.toUpperCase()} ({rec.provider})</span>
-            <strong>{rec.peer}</strong>: {rec.body}
+  {#if workspace.isTrainer}
+    <section class="mwap-card stack">
+      <h2 style="margin:0;">Recent SMS / Email Delivery &amp; Reply Log</h2>
+      {#if records.length === 0}
+        <p class="muted">No messages sent or received yet.</p>
+      {:else}
+        {#each records as rec (rec.id)}
+          <div class="row" style="justify-content:space-between;border-bottom:1px solid var(--border-subtle);padding:0.45rem 0;">
+            <div>
+              <span class="pill">{rec.direction}</span>
+              <span class="pill">{rec.channel.toUpperCase()} ({rec.provider})</span>
+              <strong>{rec.peer}</strong>: {rec.body}
+            </div>
+            <span class="pill">{rec.status}</span>
           </div>
-          <span class="pill">{rec.status}</span>
-        </div>
-      {/each}
-    {/if}
-  </section>
+        {/each}
+      {/if}
+    </section>
+  {/if}
 </div>
 
 <style>

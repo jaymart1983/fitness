@@ -1,16 +1,8 @@
 <script lang="ts">
   import { apiFetch } from '$lib/mwap/api.js';
+  import { workspace } from '$lib/fitness.svelte.js';
 
   interface Summary {
-    profile: {
-      user_id: string;
-      display_name: string;
-      email: string;
-      role: 'trainer' | 'client';
-      phone_number: string;
-      available_for_calls: boolean;
-      ai_auto_reply: boolean;
-    };
     workout_count: number;
     program_count: number;
     session_count: number;
@@ -21,6 +13,7 @@
 
   interface ScheduledSession {
     id: string;
+    client_id: string;
     workout_title: string;
     scheduled_date: string;
     sets_reps: string;
@@ -30,30 +23,52 @@
 
   let summary = $state<Summary | null>(null);
   let sessions = $state<ScheduledSession[]>([]);
-  let unauth = $state(false);
+  let editBadge = $state('On Track');
+  let editNote = $state('');
+  let shareTrainerId = $state('');
+  let statusSaved = $state('');
 
-  async function loadDashboard() {
-    try {
-      const [sum, sched] = await Promise.all([
-        apiFetch<Summary>('/api/fitness/summary'),
-        apiFetch<{ sessions: ScheduledSession[] }>('/api/fitness/schedule')
-      ]);
-      summary = sum;
-      sessions = sched.sessions ?? [];
-      unauth = false;
-    } catch {
-      unauth = true;
-    }
+  async function loadDashboard(clientId: string) {
+    const qs = clientId ? `?client_id=${encodeURIComponent(clientId)}` : '';
+    const [sum, sched] = await Promise.all([
+      apiFetch<Summary>(`/api/fitness/summary${qs}`),
+      apiFetch<{ sessions: ScheduledSession[] }>(`/api/fitness/schedule${qs}`)
+    ]);
+    summary = sum;
+    sessions = sched.sessions ?? [];
   }
 
-  async function toggleRole() {
-    if (!summary) return;
-    const nextRole = summary.profile.role === 'trainer' ? 'client' : 'trainer';
-    await apiFetch(`/api/fitness/profiles/${encodeURIComponent(summary.profile.user_id)}`, {
+  async function saveClientStatus(e: SubmitEvent) {
+    e.preventDefault();
+    const cli = workspace.selectedClient;
+    if (!cli) return;
+    await apiFetch(`/api/fitness/profiles/${encodeURIComponent(cli.user_id)}`, {
       method: 'PUT',
-      body: JSON.stringify({ role: nextRole })
+      body: JSON.stringify({ status_badge: editBadge, status_note: editNote.trim() })
     });
-    await loadDashboard();
+    statusSaved = 'Status updated!';
+    await workspace.refresh();
+  }
+
+  async function shareClient() {
+    const cli = workspace.selectedClient;
+    if (!cli || !shareTrainerId) return;
+    await apiFetch(`/api/fitness/clients/${encodeURIComponent(cli.user_id)}/share`, {
+      method: 'POST',
+      body: JSON.stringify({ trainer_id: shareTrainerId })
+    });
+    shareTrainerId = '';
+    await workspace.refresh();
+  }
+
+  async function revokeShare(trainerId: string) {
+    const cli = workspace.selectedClient;
+    if (!cli) return;
+    await apiFetch(
+      `/api/fitness/clients/${encodeURIComponent(cli.user_id)}/share/${encodeURIComponent(trainerId)}`,
+      { method: 'DELETE' }
+    );
+    await workspace.refresh();
   }
 
   async function toggleComplete(ses: ScheduledSession) {
@@ -61,46 +76,123 @@
       method: 'PATCH',
       body: JSON.stringify({ completed: !ses.completed })
     });
-    await loadDashboard();
+    await loadDashboard(workspace.effectiveClientId);
   }
 
   $effect(() => {
-    void loadDashboard();
+    const cid = workspace.effectiveClientId;
+    const cli = workspace.selectedClient;
+    if (cli) {
+      editBadge = cli.status_badge || 'On Track';
+      editNote = cli.status_note || '';
+    }
+    statusSaved = '';
+    if (workspace.authenticated) {
+      void loadDashboard(cid);
+    }
   });
 </script>
 
-{#if unauth}
-  <section class="mwap-card stack">
-    <h1>Welcome to Fitness</h1>
-    <p class="muted">
-      Sign in with Google to access your workout library, training programs, AI equipment profile,
-      form check evaluations, two-way SMS/Email reminders, and live video coaching sessions.
-    </p>
-    <div class="row">
-      <a href="/auth/google/start" class="mwap-btn mwap-btn-primary">Sign in with Google</a>
-    </div>
-  </section>
-{:else if summary}
+{#if summary && workspace.me}
   <div class="stack">
-    <section class="mwap-card row" style="justify-content:space-between;">
-      <div>
-        <h1 style="margin:0;">Hi, {summary.profile.display_name || summary.profile.email}</h1>
-        <p class="muted" style="margin:0.25rem 0 0;">
-          Signed in as <strong>{summary.profile.role}</strong> ·
-          {summary.profile.available_for_calls ? 'Available for live video calls' : 'Away from video calls'}
-        </p>
-      </div>
-      <div class="row">
-        <button type="button" class="mwap-btn" onclick={toggleRole}>
-          Switch to {summary.profile.role === 'trainer' ? 'Client' : 'Trainer'} View
-        </button>
+    {#if workspace.isTrainer && workspace.selectedClient}
+      <!-- Selected Client Focus Header -->
+      <section class="mwap-card stack">
+        <div class="row" style="justify-content:space-between;">
+          <div>
+            <h1 style="margin:0;">{workspace.selectedClient.display_name}</h1>
+            <p class="muted" style="margin:0.2rem 0 0;">
+              {workspace.selectedClient.email || 'No email'} ·
+              {workspace.selectedClient.phone_number || 'No phone'}
+              {#if workspace.selectedClient.goals}
+                · Goal: {workspace.selectedClient.goals}
+              {/if}
+            </p>
+          </div>
+          <div class="row">
+            <a href="/chat" class="mwap-btn">Message</a>
+            <a href="/programs" class="mwap-btn">Build Program</a>
+            <button
+              type="button"
+              class="mwap-btn mwap-btn-primary"
+              onclick={() =>
+                workspace.startCall(
+                  workspace.selectedClient!.user_id,
+                  workspace.selectedClient!.display_name,
+                  `Coaching Call with ${workspace.selectedClient!.display_name}`
+                )}
+            >
+              Video Call
+            </button>
+          </div>
+        </div>
+
+        <form class="row" onsubmit={saveClientStatus}>
+          <select class="mwap-input" bind:value={editBadge}>
+            <option value="On Track">On Track</option>
+            <option value="Needs Check-In">Needs Check-In</option>
+            <option value="Form Review">Form Review</option>
+            <option value="Paused">Paused</option>
+          </select>
+          <input
+            class="mwap-input"
+            style="flex:1;min-width:200px;"
+            placeholder="Client status note (shown in right roster)…"
+            bind:value={editNote}
+          />
+          <button type="submit" class="mwap-btn">Save Status</button>
+          {#if statusSaved}<span class="muted">{statusSaved}</span>{/if}
+        </form>
+
+        {#if workspace.selectedClient.is_owner}
+          <div class="share-bar row">
+            <strong class="muted">Share client with another trainer:</strong>
+            <select class="mwap-input" bind:value={shareTrainerId}>
+              <option value="">Select trainer…</option>
+              {#each workspace.trainers.filter((t) => t.user_id !== workspace.me?.user_id) as tr (tr.user_id)}
+                <option value={tr.user_id}>{tr.display_name}</option>
+              {/each}
+            </select>
+            <button type="button" class="mwap-btn" onclick={shareClient} disabled={!shareTrainerId}>Share Access</button>
+            {#each workspace.selectedClient.shared_with_trainer_ids ?? [] as tid (tid)}
+              <span class="pill">
+                Shared: {workspace.trainers.find((t) => t.user_id === tid)?.display_name ?? tid}
+                <button type="button" class="x-btn" onclick={() => revokeShare(tid)}>×</button>
+              </span>
+            {/each}
+          </div>
+        {/if}
+      </section>
+    {:else if workspace.isTrainer}
+      <!-- Trainer (Me) Global Overview -->
+      <section class="mwap-card row" style="justify-content:space-between;">
+        <div>
+          <h1 style="margin:0;">Trainer Dashboard — {workspace.me.display_name} (Me)</h1>
+          <p class="muted" style="margin:0.2rem 0 0;">
+            Viewing all clients' programs, schedule, equipment, messages, and full workout library.
+            Select any client on the right to focus the workspace on them.
+          </p>
+        </div>
         <a href="/workouts" class="mwap-btn mwap-btn-primary">Open Video Studio</a>
-      </div>
-    </section>
+      </section>
+    {:else}
+      <!-- Client Dashboard -->
+      <section class="mwap-card row" style="justify-content:space-between;">
+        <div>
+          <h1 style="margin:0;">My Training Plan — {workspace.me.display_name}</h1>
+          <p class="muted" style="margin:0.2rem 0 0;">
+            Your scheduled workouts, form checks, and direct coaching channel.
+          </p>
+        </div>
+        <button type="button" class="mwap-btn" onclick={() => workspace.switchRole()}>
+          Switch to Trainer View
+        </button>
+      </section>
+    {/if}
 
     <section class="grid-3">
       <a href="/workouts" class="mwap-card stat-card">
-        <span class="muted">Workout Library</span>
+        <span class="muted">{workspace.selectedClient ? 'Matched Workouts' : 'Workout Library'}</span>
         <strong>{summary.workout_count}</strong>
       </a>
       <a href="/programs" class="mwap-card stat-card">
@@ -108,7 +200,7 @@
         <strong>{summary.session_count}</strong>
       </a>
       <a href="/equipment" class="mwap-card stat-card">
-        <span class="muted">Client Equipment Items</span>
+        <span class="muted">Equipment Items</span>
         <strong>{summary.equipment_count}</strong>
       </a>
       <a href="/chat" class="mwap-card stat-card">
@@ -119,13 +211,13 @@
 
     <section class="mwap-card stack">
       <div class="row" style="justify-content:space-between;">
-        <h2 style="margin:0;">Upcoming Training Schedule</h2>
+        <h2 style="margin:0;">
+          {workspace.selectedClient ? `${workspace.selectedClient.display_name}'s Schedule` : 'Upcoming Schedule'}
+        </h2>
         <a href="/programs" class="mwap-btn">Manage Schedule</a>
       </div>
       {#if sessions.length === 0}
-        <p class="muted">
-          No sessions scheduled yet. Head to <a href="/programs">Programs</a> to assign workouts from the library.
-        </p>
+        <p class="muted">No sessions scheduled yet.</p>
       {:else}
         {#each sessions as ses (ses.id)}
           <div class="session-row">
@@ -150,11 +242,11 @@
       {/if}
     </section>
 
-    {#if summary.comms_providers}
+    {#if summary.comms_providers && workspace.isTrainer && !workspace.selectedClient}
       <section class="mwap-card row" style="justify-content:space-between;">
         <div>
           <strong>Connected Messaging Channels</strong>
-          <div class="muted">Two-way replies automatically sync into Chat &amp; Trainer AI Assistant</div>
+          <div class="muted">Two-way replies sync into client chats &amp; Notifications</div>
         </div>
         <div class="row">
           {#each Object.entries(summary.comms_providers) as [ch, prov] (ch)}
@@ -164,8 +256,6 @@
       </section>
     {/if}
   </div>
-{:else}
-  <p class="muted">Loading Fitness dashboard…</p>
 {/if}
 
 <style>
@@ -188,5 +278,17 @@
     border-radius: var(--r-md);
     background: var(--surface-2);
     border: 1px solid var(--border-subtle);
+  }
+  .share-bar {
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--border-subtle);
+  }
+  .x-btn {
+    border: none;
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+    margin-left: 0.25rem;
+    font-weight: 700;
   }
 </style>
