@@ -38,6 +38,7 @@ Create a dedicated Web OAuth Client ID in your shared Google Cloud Project:
 - **Authorized JavaScript Origin:** `https://fitness.example.com`
 - **Authorized Redirect URIs:**
   - `https://fitness.example.com/auth/google/callback`
+  - `https://fitness.example.com/api/comms/gmail/callback` *(for optional Trainer "Connect Gmail")*
   - `https://fitness-preview.example.com/auth/google/callback`
 
 ---

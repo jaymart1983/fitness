@@ -84,16 +84,25 @@ type Provider interface {
 	Send(ctx context.Context, msg OutboundMessage) (externalID string, err error)
 }
 
+type gmailStateEntry struct {
+	UserID    string
+	NextPath  string
+	ExpiresAt time.Time
+}
+
 // Service orchestrates outbound delivery and inbound webhook routing.
 type Service struct {
 	cfg        *config.Config
 	logger     *slog.Logger
 	httpClient *http.Client
 
-	mu        sync.RWMutex
-	providers map[Channel]Provider
-	records   []*Record
-	onInbound []InboundHandler
+	mu           sync.RWMutex
+	providers    map[Channel]Provider
+	records      []*Record
+	onInbound    []InboundHandler
+	gmailLinks   map[string]*LinkedGmail
+	gmailStates  map[string]gmailStateEntry
+	seenGmailIDs map[string]bool
 }
 
 // NewService constructs a comms Service configured from pkg/config.
@@ -103,10 +112,13 @@ func NewService(cfg *config.Config, logger *slog.Logger) *Service {
 	}
 	client := &http.Client{Timeout: 15 * time.Second}
 	svc := &Service{
-		cfg:        cfg,
-		logger:     logger,
-		httpClient: client,
-		providers:  make(map[Channel]Provider),
+		cfg:          cfg,
+		logger:       logger,
+		httpClient:   client,
+		providers:    make(map[Channel]Provider),
+		gmailLinks:   make(map[string]*LinkedGmail),
+		gmailStates:  make(map[string]gmailStateEntry),
+		seenGmailIDs: make(map[string]bool),
 	}
 
 	// Wire SMS provider.
@@ -318,18 +330,29 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux, authSvc *auth.Service) {
 	})))
 
 	mux.Handle("POST /api/comms/send", authSvc.RequireAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, _ := auth.UserFromContext(r.Context())
 		var req OutboundMessage
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
-		rec, err := s.Send(r.Context(), req)
+		var (
+			rec *Record
+			err error
+		)
+		if req.Channel == ChannelEmail && u != nil {
+			rec, err = s.SendEmailAsUser(r.Context(), u.ID, req)
+		} else {
+			rec, err = s.Send(r.Context(), req)
+		}
 		if err != nil {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"record": rec, "error": err.Error()})
 			return
 		}
 		writeJSON(w, http.StatusCreated, rec)
 	})))
+
+	s.registerGmailRoutes(mux, authSvc)
 
 	// Inbound SMS / WhatsApp webhook (Telnyx JSON or Twilio form-encoded).
 	mux.HandleFunc("POST /webhooks/comms/sms", s.handleInboundSMS)

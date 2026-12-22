@@ -403,7 +403,7 @@ func (s *Service) wirePlatformHooks() {
 		})
 	}
 
-	// 4. Background reminder dispatcher (checks every minute).
+	// 4. Background reminder dispatcher + linked Gmail reply poller (checks every minute).
 	if s.deps.Scheduler != nil {
 		s.deps.Scheduler.Register(jobs.Job{
 			Name:     "fitness-reminders",
@@ -413,6 +413,15 @@ func (s *Service) wirePlatformHooks() {
 				return nil
 			},
 		})
+		if s.deps.Comms != nil {
+			s.deps.Scheduler.Register(jobs.Job{
+				Name:     "fitness-gmail-replies",
+				Interval: time.Minute,
+				Run: func(ctx context.Context) error {
+					return s.deps.Comms.PollLinkedGmailReplies(ctx)
+				},
+			})
+		}
 	}
 }
 
@@ -420,6 +429,7 @@ func (s *Service) forwardReplyToChannel(ctx context.Context, client *Profile, ch
 	if s.deps.Comms == nil || client == nil {
 		return
 	}
+	trainerID := client.TrainerID
 	switch comms.Channel(channel) {
 	case comms.ChannelSMS:
 		if client.PhoneNumber != "" {
@@ -427,7 +437,7 @@ func (s *Service) forwardReplyToChannel(ctx context.Context, client *Profile, ch
 		}
 	case comms.ChannelEmail:
 		if client.Email != "" {
-			_, _ = s.deps.Comms.Send(ctx, comms.OutboundMessage{Channel: comms.ChannelEmail, To: client.Email, Subject: "Message from your Fitness Trainer", Body: body})
+			_, _ = s.deps.Comms.SendEmailAsUser(ctx, trainerID, comms.OutboundMessage{Channel: comms.ChannelEmail, To: client.Email, Subject: "Message from your Fitness Trainer", Body: body})
 		}
 	}
 }
@@ -477,7 +487,7 @@ func (s *Service) sendReminder(ctx context.Context, rem *Reminder) {
 			}
 		case "email":
 			if s.deps.Comms != nil && client.Email != "" {
-				_, _ = s.deps.Comms.Send(ctx, comms.OutboundMessage{
+				_, _ = s.deps.Comms.SendEmailAsUser(ctx, rem.TrainerID, comms.OutboundMessage{
 					Channel: comms.ChannelEmail,
 					To:      client.Email,
 					Subject: "Fitness Reminder: " + rem.Title,
