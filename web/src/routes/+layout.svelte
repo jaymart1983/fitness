@@ -597,14 +597,20 @@
     padding: 1.5rem;
   }
   .shell {
+    width: 100%;
     max-width: 1440px;
     margin: 0 auto;
     padding: 1rem;
+    box-sizing: border-box;
+    overflow-x: clip;
     display: flex;
     flex-direction: column;
     gap: 1rem;
   }
   .topbar {
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
     display: flex;
     flex-direction: column;
     gap: 0.75rem;
@@ -682,31 +688,6 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.4rem;
   }
-  @media (max-width: 768px) {
-    .shell {
-      padding: 0.65rem;
-    }
-    .topbar {
-      padding: 0.65rem 0.8rem;
-    }
-    .topbar-main {
-      flex-wrap: nowrap;
-      justify-content: space-between;
-    }
-    .mobile-menu-btn {
-      display: inline-flex;
-    }
-    .nav-links,
-    .global-actions {
-      display: none;
-    }
-    .topbar-left {
-      flex: 1;
-    }
-    .topbar-right {
-      margin-left: 0;
-    }
-  }
   .avatar-link:hover {
     text-decoration: none;
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);
@@ -777,11 +758,6 @@
   }
   .workspace-grid.with-left-profile {
     grid-template-columns: 295px minmax(0, 1fr);
-  }
-  @media (max-width: 960px) {
-    .workspace-grid.with-left-profile {
-      grid-template-columns: 1fr;
-    }
   }
   .profile-col {
     position: sticky;
@@ -891,5 +867,48 @@
   .alert-dot {
     color: var(--accent);
     font-weight: 600;
+  }
+  @media (max-width: 960px) {
+    .workspace-grid.with-left-profile {
+      grid-template-columns: 1fr;
+    }
+    .profile-col {
+      position: static;
+    }
+  }
+  @media (max-width: 768px) {
+    .shell {
+      width: 100%;
+      max-width: 100%;
+      padding: 0.65rem;
+      box-sizing: border-box;
+      overflow-x: clip;
+    }
+    .topbar {
+      width: 100%;
+      max-width: 100%;
+      padding: 0.65rem 0.8rem;
+      box-sizing: border-box;
+    }
+    .topbar-main {
+      flex-wrap: nowrap;
+      justify-content: space-between;
+      width: 100%;
+    }
+    .mobile-menu-btn {
+      display: inline-flex;
+    }
+    .nav-links,
+    .global-actions {
+      display: none;
+    }
+    .topbar-left {
+      flex: 1;
+      min-width: 0;
+    }
+    .topbar-right {
+      margin-left: 0;
+      flex-shrink: 0;
+    }
   }
 </style>
