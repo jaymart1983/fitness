@@ -11,11 +11,13 @@ export interface LoginHistoryEntry {
   logged_in_at: string;
 }
 
+export type FitnessRole = 'admin' | 'trainer' | 'client' | 'support';
+
 export interface FitnessProfile {
   user_id: string;
   email: string;
   display_name: string;
-  role: 'trainer' | 'client';
+  role: FitnessRole;
   address?: string;
   phone_number: string;
   avatar_asset_id?: string;
@@ -102,6 +104,7 @@ class FitnessScopeStore {
   loaded = $state(false);
   authenticated = $state(false);
   me = $state<FitnessProfile | null>(null);
+  capabilities = $state<string[]>([]);
   myClients = $state<ClientRosterEntry[]>([]);
   unlinkedClients = $state<ClientRosterEntry[]>([]);
   otherClients = $state<ClientRosterEntry[]>([]);
@@ -114,12 +117,32 @@ class FitnessScopeStore {
   activeCall = $state<RtcCall | null>(null);
   callError = $state('');
 
-  get role(): 'trainer' | 'client' {
+  get role(): FitnessRole {
     return this.me?.role ?? 'client';
   }
 
+  hasCapability(cap: string): boolean {
+    if (this.capabilities.length > 0) {
+      return this.capabilities.includes(cap);
+    }
+    const r = this.role;
+    if (r === 'admin') return true;
+    if (r === 'trainer') return cap !== 'admin.panel';
+    if (r === 'support') return cap === 'library.workouts' || cap === 'library.equipment';
+    return cap === 'client.data';
+  }
+
+  get isAdmin(): boolean {
+    return this.hasCapability('admin.panel');
+  }
+
+  /** True for both Trainer and Admin (Admin inherits all Trainer capabilities). */
   get isTrainer(): boolean {
-    return this.me?.role === 'trainer';
+    return this.hasCapability('trainer.tools');
+  }
+
+  get isSupport(): boolean {
+    return this.role === 'support';
   }
 
   get selectedClientId(): string | null {
@@ -164,11 +187,12 @@ class FitnessScopeStore {
 
   async refresh() {
     try {
-      const sum = await apiFetch<{ profile: FitnessProfile }>('/api/fitness/summary');
+      const sum = await apiFetch<{ profile: FitnessProfile; capabilities?: string[] }>('/api/fitness/summary');
       this.me = sum.profile;
+      this.capabilities = sum.capabilities ?? [];
       this.authenticated = true;
 
-      if (sum.profile.role === 'trainer') {
+      if (this.isTrainer) {
         const [roster, notif] = await Promise.all([
           apiFetch<{
             my_clients: ClientRosterEntry[];
@@ -278,7 +302,7 @@ class FitnessScopeStore {
 
   async switchRole() {
     if (!this.me) return;
-    const nextRole = this.me.role === 'trainer' ? 'client' : 'trainer';
+    const nextRole: FitnessRole = this.isTrainer ? 'client' : 'trainer';
     await apiFetch(`/api/fitness/profiles/${encodeURIComponent(this.me.user_id)}`, {
       method: 'PUT',
       body: JSON.stringify({ role: nextRole })

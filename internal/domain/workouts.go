@@ -88,14 +88,14 @@ func (s *Service) registerWorkoutRoutes(mux *http.ServeMux) {
 			return
 		}
 
-		// For clients, always scope to themselves.
+		// For clients, always scope to themselves; support sees global workout library with zero client scope.
 		targetClientID := clientID
-		if me.Role != "trainer" {
+		if !canManageWorkoutLibrary(me) {
 			targetClientID = me.UserID
 		}
 
 		var groupClientIDs map[string]bool
-		if me.Role == "trainer" && groupID != "" && clientID == "" {
+		if isCoachProfile(me) && groupID != "" && clientID == "" {
 			allowed, code, msg := s.resolveScopeClientIDs(me, "", groupID)
 			if code != http.StatusOK {
 				http.Error(w, msg, code)
@@ -106,7 +106,7 @@ func (s *Service) registerWorkoutRoutes(mux *http.ServeMux) {
 
 		s.mu.RLock()
 		var clientEquip []*EquipmentItem
-		if targetClientID != "" && matchEquip {
+		if targetClientID != "" && matchEquip && hasCapability(me, CapClientData) {
 			for _, eq := range s.equipment {
 				if eq.ClientID == targetClientID {
 					clientEquip = append(clientEquip, eq)
@@ -115,7 +115,7 @@ func (s *Service) registerWorkoutRoutes(mux *http.ServeMux) {
 		}
 
 		var targetClientProfile *Profile
-		if targetClientID != "" {
+		if targetClientID != "" && hasCapability(me, CapClientData) {
 			targetClientProfile = s.profiles[targetClientID]
 		}
 
@@ -127,13 +127,21 @@ func (s *Service) registerWorkoutRoutes(mux *http.ServeMux) {
 
 			isGlobal := strings.EqualFold(wkt.Visibility, "global")
 
-			if me.Role != "trainer" {
+			if !canManageWorkoutLibrary(me) {
 				// Client read-only view: ONLY workouts assigned to this client.
 				if !s.isWorkoutAssignedToClientLocked(wkt, targetClientProfile, me.UserID) {
 					continue
 				}
+			} else if isSupportProfile(me) {
+				// Support role: full access to built workouts in the library, zero client-specific scoping.
+				if scopeFilter == "global" && !isGlobal {
+					continue
+				}
+				if scopeFilter == "private" && isGlobal {
+					continue
+				}
 			} else {
-				// Trainer view: Global Catalog + trainer's own Private workouts only.
+				// Trainer / Admin view: Global Catalog + own Private workouts only.
 				if !isGlobal && wkt.TrainerID != me.UserID {
 					continue
 				}
@@ -196,13 +204,15 @@ func (s *Service) registerWorkoutRoutes(mux *http.ServeMux) {
 		}
 		isGlobal := strings.EqualFold(wkt.Visibility, "global")
 		targetClientID := strings.TrimSpace(r.URL.Query().Get("client_id"))
-		if me.Role != "trainer" {
+		if !canManageWorkoutLibrary(me) {
 			targetClientID = me.UserID
 			if !s.isWorkoutAssignedToClientLocked(wkt, s.profiles[me.UserID], me.UserID) {
 				s.mu.RUnlock()
 				http.Error(w, "forbidden", http.StatusForbidden)
 				return
 			}
+		} else if isSupportProfile(me) {
+			targetClientID = ""
 		} else {
 			if !isGlobal && wkt.TrainerID != me.UserID {
 				s.mu.RUnlock()
@@ -223,8 +233,8 @@ func (s *Service) registerWorkoutRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/fitness/workouts", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
 		me := s.ensureProfile(u)
-		if me.Role != "trainer" {
-			http.Error(w, "forbidden: trainers only", http.StatusForbidden)
+		if !canManageWorkoutLibrary(me) {
+			http.Error(w, "forbidden: workout library write access required", http.StatusForbidden)
 			return
 		}
 
@@ -296,8 +306,8 @@ func (s *Service) registerWorkoutRoutes(mux *http.ServeMux) {
 	updateHandler := reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
 		me := s.ensureProfile(u)
-		if me.Role != "trainer" {
-			http.Error(w, "forbidden: trainers only", http.StatusForbidden)
+		if !canManageWorkoutLibrary(me) {
+			http.Error(w, "forbidden: workout library write access required", http.StatusForbidden)
 			return
 		}
 		id := strings.TrimSpace(r.PathValue("id"))
@@ -373,8 +383,8 @@ func (s *Service) registerWorkoutRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/fitness/workouts/{id}", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
 		me := s.ensureProfile(u)
-		if me.Role != "trainer" {
-			http.Error(w, "forbidden: trainers only", http.StatusForbidden)
+		if !canManageWorkoutLibrary(me) {
+			http.Error(w, "forbidden: workout library write access required", http.StatusForbidden)
 			return
 		}
 		id := strings.TrimSpace(r.PathValue("id"))
@@ -428,7 +438,7 @@ func (s *Service) buildWorkoutViewLocked(wkt *Workout, viewer *Profile, clientID
 	isGlobal := strings.EqualFold(cp.Visibility, "global")
 	authorName, authorActive := s.resolveWorkoutAuthorLocked(cp.TrainerID)
 
-	canEdit := viewer != nil && viewer.Role == "trainer" && cp.TrainerID == viewer.UserID
+	canEdit := canManageWorkoutLibrary(viewer) && (cp.TrainerID == viewer.UserID || isSupportProfile(viewer) || isAdminProfile(viewer))
 	canDelete := canEdit && !isGlobal
 
 	view := WorkoutView{
@@ -461,7 +471,7 @@ func (s *Service) resolveWorkoutAuthorLocked(trainerID string) (string, bool) {
 		return "Former Trainer", false
 	}
 	statusLower := strings.ToLower(strings.TrimSpace(p.StatusBadge))
-	inactive := p.Role != "trainer" || statusLower == "deactivated" || statusLower == "inactive"
+	inactive := !isCoachProfile(p) || statusLower == "deactivated" || statusLower == "inactive"
 	name := strings.TrimSpace(p.DisplayName)
 	if name == "" {
 		name = "Trainer"
@@ -639,13 +649,13 @@ func (s *Service) listWorkoutEquipmentOptionsLocked(viewer *Profile) []workoutEq
 }
 
 func (s *Service) canAccessClientLocked(actor *Profile, clientID string) bool {
-	if actor == nil || clientID == "" {
+	if actor == nil || clientID == "" || !hasCapability(actor, CapClientData) {
 		return false
 	}
 	if actor.UserID == clientID {
 		return true
 	}
-	if actor.Role != "trainer" {
+	if !isCoachProfile(actor) {
 		return false
 	}
 	client, ok := s.profiles[clientID]

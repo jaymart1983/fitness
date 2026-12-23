@@ -197,7 +197,7 @@ func (s *Service) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if me.Role != "trainer" {
+	if !isCoachProfile(me) {
 		req.ClientID = me.UserID
 		req.IsSelfScheduled = true
 	} else {
@@ -217,7 +217,7 @@ func (s *Service) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	req.Notes = strings.TrimSpace(req.Notes)
 
 	// Trainer-created sessions MUST link to a Program and include a required Focus Brief.
-	if me.Role == "trainer" && !req.IsSelfScheduled {
+	if isCoachProfile(me) && !req.IsSelfScheduled {
 		if req.ProgramID == "" {
 			http.Error(w, "trainer-created sessions must link to a program_id", http.StatusBadRequest)
 			return
@@ -246,7 +246,7 @@ func (s *Service) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		req.Status = "scheduled"
 	}
 	nowUTC := now.UTC()
-	if me.Role == "trainer" && (req.InPerson || req.TrainingMode == "in_person") {
+	if isCoachProfile(me) && (req.InPerson || req.TrainingMode == "in_person") {
 		req.InPerson = true
 		req.TrainingMode = "in_person"
 		req.ConductedByTrainerID = me.UserID
@@ -261,7 +261,7 @@ func (s *Service) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.Lock()
-	if me.Role == "trainer" && !req.IsSelfScheduled {
+	if isCoachProfile(me) && !req.IsSelfScheduled {
 		prg, ok := s.programs[req.ProgramID]
 		if !ok {
 			s.mu.Unlock()
@@ -284,7 +284,7 @@ func (s *Service) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 
 	// Smart prior-performance pre-fill for primary & optional workouts.
 	addedRole := "client"
-	if me.Role == "trainer" {
+	if isCoachProfile(me) {
 		addedRole = "trainer"
 	}
 	req.PrimaryWorkouts = stampWorkoutOrigin(s.hydrateSessionWorkoutsLocked(req.ClientID, req.PrimaryWorkouts), addedRole, me.UserID, nowUTC)
@@ -375,7 +375,7 @@ func (s *Service) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	isTrainer := me.Role == "trainer"
+	isTrainer := isCoachProfile(me)
 	if isTrainer {
 		if req.ProgramID != nil {
 			pid := strings.TrimSpace(*req.ProgramID)
@@ -535,7 +535,7 @@ func (s *Service) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Clients cannot delete Program-linked sessions (must reschedule or cancel instead).
-	if me.Role != "trainer" && (programID != "" || !isSelfScheduled) {
+	if !isCoachProfile(me) && (programID != "" || !isSelfScheduled) {
 		http.Error(w, "clients cannot delete program-linked sessions; reschedule or cancel instead", http.StatusForbidden)
 		return
 	}
@@ -672,7 +672,7 @@ func (s *Service) handleRescheduleSession(w http.ResponseWriter, r *http.Request
 	s.mu.Unlock()
 
 	notified := false
-	if me.Role != "trainer" {
+	if !isCoachProfile(me) {
 		body := fmt.Sprintf("%s rescheduled %q from %s %s to %s %s",
 			clientName, cp.WorkoutTitle, prevDate, prevTime, cp.ScheduledDate, cp.StartTime)
 		if req.Reason != "" {
@@ -1008,7 +1008,7 @@ func (s *Service) handleStartInPersonTraining(w http.ResponseWriter, r *http.Req
 	me := s.ensureProfile(u)
 	id := r.PathValue("id")
 
-	if me.Role != "trainer" {
+	if !isCoachProfile(me) {
 		http.Error(w, "forbidden: only trainers can start in-person training mode", http.StatusForbidden)
 		return
 	}
@@ -1181,7 +1181,7 @@ func (s *Service) handleAddSessionExercise(w http.ResponseWriter, r *http.Reques
 
 	now := time.Now().UTC()
 	addedRole := "client"
-	if me.Role == "trainer" {
+	if isCoachProfile(me) {
 		addedRole = "trainer"
 	}
 	item.AddedByRole = addedRole
@@ -1271,7 +1271,7 @@ func (s *Service) handleRemoveSessionExercise(w http.ResponseWriter, r *http.Req
 	}
 
 	// Clients cannot remove trainer-added exercises; they may only remove exercises they added themselves.
-	if me.Role != "trainer" && effectiveAddedByRole(ses, foundItem) != "client" {
+	if !isCoachProfile(me) && effectiveAddedByRole(ses, foundItem) != "client" {
 		s.mu.Unlock()
 		http.Error(w, "clients cannot remove trainer-added exercises; use skip with a reason instead", http.StatusForbidden)
 		return
@@ -1437,7 +1437,7 @@ func (s *Service) handleActiveWorkout(w http.ResponseWriter, r *http.Request) {
 	me := s.ensureProfile(u)
 
 	clientID := strings.TrimSpace(r.URL.Query().Get("client_id"))
-	if clientID == "" || me.Role != "trainer" {
+	if clientID == "" || !isCoachProfile(me) {
 		clientID = me.UserID
 	}
 	if !s.canAccessClient(me, clientID) {
@@ -1512,7 +1512,7 @@ func (s *Service) handleAIGenerateSchedule(w http.ResponseWriter, r *http.Reques
 	}
 
 	clientID := strings.TrimSpace(req.ClientID)
-	if clientID == "" || me.Role != "trainer" {
+	if clientID == "" || !isCoachProfile(me) {
 		clientID = me.UserID
 	}
 	if !s.canAccessClient(me, clientID) {
@@ -1689,7 +1689,7 @@ func (s *Service) handleAIGenerateSchedule(w http.ResponseWriter, r *http.Reques
 	}
 	nowUTC := now.UTC()
 	addedRole := "client"
-	if me.Role == "trainer" {
+	if isCoachProfile(me) {
 		addedRole = "trainer"
 	}
 	primary = stampWorkoutOrigin(primary, addedRole, me.UserID, nowUTC)

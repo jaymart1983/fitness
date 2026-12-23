@@ -197,8 +197,8 @@ func TestInPersonTrainingAndClientFlexibleLogging(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &logged); err != nil {
 		t.Fatalf("decode log: %v", err)
 	}
-	if logged.LoggedByRole != "trainer" || logged.LoggedByUserID != trainerUser.ID {
-		t.Fatalf("expected trainer logged_by attribution, got %+v", logged)
+	if (logged.LoggedByRole != RoleTrainer && logged.LoggedByRole != RoleAdmin) || logged.LoggedByUserID != trainerUser.ID {
+		t.Fatalf("expected trainer/admin logged_by attribution, got %+v", logged)
 	}
 
 	rec = doAuthRequest(t, mux, http.MethodPatch, "/api/fitness/schedule/"+ses.ID, trainerCookie, map[string]any{

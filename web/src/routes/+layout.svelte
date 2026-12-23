@@ -9,14 +9,38 @@
 
   let { children }: { children: Snippet } = $props();
 
-  const navItems = [
-    { href: '/', label: 'Dashboard' },
-    { href: '/messages', label: 'Messages' },
-    { href: '/program', label: 'Program' },
-    { href: '/schedule', label: 'Schedule' },
+  interface NavItem {
+    href: string;
+    label: string;
+    requiresCapability?: string;
+  }
+
+  const allNavItems: NavItem[] = [
+    { href: '/', label: 'Dashboard', requiresCapability: 'client.data' },
+    { href: '/messages', label: 'Messages', requiresCapability: 'client.data' },
+    { href: '/program', label: 'Program', requiresCapability: 'client.data' },
+    { href: '/schedule', label: 'Schedule', requiresCapability: 'client.data' },
     { href: '/workouts', label: 'Workouts' },
-    { href: '/equipment', label: 'Equipment' }
+    { href: '/equipment', label: 'Equipment' },
+    { href: '/admin', label: 'Admin', requiresCapability: 'admin.panel' }
   ];
+
+  const navItems = $derived(
+    allNavItems.filter((item) => !item.requiresCapability || scopeStore.hasCapability(item.requiresCapability))
+  );
+
+  function roleLabel(role: string): string {
+    switch (role) {
+      case 'admin':
+        return 'Administrator';
+      case 'trainer':
+        return 'Trainer';
+      case 'support':
+        return 'Support';
+      default:
+        return 'Client';
+    }
+  }
 
   // Trainer: Invite / Pre-Add Client form
   let showAddClient = $state(false);
@@ -269,25 +293,32 @@
               <div id="topbar-profile-menu" class="profile-menu mwap-card stack" role="menu">
                 <div class="stack" style="gap:0.15rem;">
                   <strong>{scopeStore.me.display_name}</strong>
-                  <span class="muted small-text">{scopeStore.isTrainer ? 'Trainer' : 'Client'}</span>
+                  <span class="muted small-text">{roleLabel(scopeStore.role)}</span>
                 </div>
+                {#if scopeStore.isAdmin}
+                  <a href="/admin" class="mwap-btn" role="menuitem" onclick={closeMenus}>
+                    Admin Console
+                  </a>
+                {/if}
                 <a href="/account" class="mwap-btn" role="menuitem" onclick={closeMenus}>
                   Account &amp; Notifications
                   {#if scopeStore.unreadNotificationsCount > 0}
                     <span class="pill">{scopeStore.unreadNotificationsCount}</span>
                   {/if}
                 </a>
-                <button
-                  type="button"
-                  class="mwap-btn"
-                  role="menuitem"
-                  onclick={() => {
-                    closeMenus();
-                    void scopeStore.switchRole();
-                  }}
-                >
-                  {scopeStore.isTrainer ? 'Preview Client UI' : 'Switch to Trainer UI'}
-                </button>
+                {#if !scopeStore.isSupport}
+                  <button
+                    type="button"
+                    class="mwap-btn"
+                    role="menuitem"
+                    onclick={() => {
+                      closeMenus();
+                      void scopeStore.switchRole();
+                    }}
+                  >
+                    {scopeStore.isTrainer ? 'Preview Client UI' : 'Switch to Trainer UI'}
+                  </button>
+                {/if}
               </div>
             {/if}
           </div>

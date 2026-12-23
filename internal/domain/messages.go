@@ -180,7 +180,7 @@ func (s *Service) registerMessageRoutes(mux *http.ServeMux) {
 		}
 
 		var schedList []*ScheduledMessage
-		if me.Role == "trainer" {
+		if isCoachProfile(me) {
 			for _, sm := range s.scheduledMessages {
 				if sm.TrainerID == me.UserID {
 					schedList = append(schedList, cloneScheduledMessage(sm))
@@ -257,7 +257,11 @@ func (s *Service) registerMessageRoutes(mux *http.ServeMux) {
 		}
 
 		// Client sending a message to their trainer (Chat, optionally high-priority in-workout).
-		if me.Role != "trainer" {
+		if !isCoachProfile(me) {
+			if !hasCapability(me, CapClientData) {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
 			if channel != "chat" {
 				http.Error(w, "clients send in-app messages via chat", http.StatusBadRequest)
 				return
@@ -474,7 +478,7 @@ func (s *Service) registerMessageRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/fitness/scheduled-messages", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
 		me := s.ensureProfile(u)
-		if me.Role != "trainer" {
+		if !isCoachProfile(me) {
 			writeJSON(w, http.StatusOK, map[string]any{"scheduled_messages": []*ScheduledMessage{}})
 			return
 		}
@@ -493,7 +497,7 @@ func (s *Service) registerMessageRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/fitness/scheduled-messages", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
 		me := s.ensureProfile(u)
-		if me.Role != "trainer" {
+		if !isCoachProfile(me) {
 			http.Error(w, "trainer role required", http.StatusForbidden)
 			return
 		}
@@ -598,7 +602,7 @@ func (s *Service) registerMessageRoutes(mux *http.ServeMux) {
 	mux.Handle("PUT /api/fitness/scheduled-messages/{id}", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
 		me := s.ensureProfile(u)
-		if me.Role != "trainer" {
+		if !isCoachProfile(me) {
 			http.Error(w, "trainer role required", http.StatusForbidden)
 			return
 		}
@@ -671,7 +675,7 @@ func (s *Service) registerMessageRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/fitness/scheduled-messages/{id}", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
 		me := s.ensureProfile(u)
-		if me.Role != "trainer" {
+		if !isCoachProfile(me) {
 			http.Error(w, "trainer role required", http.StatusForbidden)
 			return
 		}
@@ -690,7 +694,7 @@ func (s *Service) registerMessageRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/fitness/scheduled-messages/{id}/dispatch", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
 		me := s.ensureProfile(u)
-		if me.Role != "trainer" {
+		if !isCoachProfile(me) {
 			http.Error(w, "trainer role required", http.StatusForbidden)
 			return
 		}

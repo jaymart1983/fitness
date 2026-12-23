@@ -129,12 +129,12 @@ func (s *Service) registerEquipmentRoutes(mux *http.ServeMux) {
 		})
 
 		catalogTrainerID := me.UserID
-		if me.Role != "trainer" {
+		if !isCoachProfile(me) {
 			catalogTrainerID = me.TrainerID
 		}
 		catalog := s.resolveCatalogForTrainerLocked(catalogTrainerID)
 
-		includeAllSubs := me.Role != "trainer" || strings.EqualFold(r.URL.Query().Get("status"), "all")
+		includeAllSubs := !isCoachProfile(me) || strings.EqualFold(r.URL.Query().Get("status"), "all")
 		submissions, pendingCount := s.listSubmissionsLocked(me, allowed, includeAllSubs, r.URL.Query().Get("status"))
 		s.mu.RUnlock()
 
@@ -146,12 +146,12 @@ func (s *Service) registerEquipmentRoutes(mux *http.ServeMux) {
 		})
 	})))
 
-	// POST /api/fitness/equipment — Trainer-only creation of Global or Private catalog equipment
-	// (and optional client assignment). Clients receive 403 Forbidden.
+	// POST /api/fitness/equipment — Trainer/Admin/Support creation of Global or Private catalog equipment
+	// (and optional client assignment for coaches). Clients receive 403 Forbidden.
 	mux.Handle("POST /api/fitness/equipment", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
 		me := s.ensureProfile(u)
-		if me.Role != "trainer" {
+		if !canManageEquipmentLibrary(me) {
 			http.Error(w, "forbidden: clients cannot directly publish equipment; upload gym media for trainer review", http.StatusForbidden)
 			return
 		}
@@ -312,7 +312,7 @@ func (s *Service) registerEquipmentRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/fitness/equipment/{id}/override", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
 		me := s.ensureProfile(u)
-		if me.Role != "trainer" {
+		if !canManageEquipmentLibrary(me) {
 			http.Error(w, "forbidden: only trainers can override global equipment", http.StatusForbidden)
 			return
 		}
@@ -423,7 +423,7 @@ func (s *Service) registerEquipmentRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/fitness/equipment/{id}/contribute", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
 		me := s.ensureProfile(u)
-		if me.Role != "trainer" {
+		if !canManageEquipmentLibrary(me) {
 			http.Error(w, "forbidden: only trainers can contribute to equipment items", http.StatusForbidden)
 			return
 		}
@@ -519,7 +519,7 @@ func (s *Service) registerEquipmentRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/fitness/equipment/{id}", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
 		me := s.ensureProfile(u)
-		if me.Role != "trainer" {
+		if !canManageEquipmentLibrary(me) {
 			http.Error(w, "forbidden: only trainers can delete equipment", http.StatusForbidden)
 			return
 		}
@@ -575,7 +575,7 @@ func (s *Service) registerEquipmentRoutes(mux *http.ServeMux) {
 			return
 		}
 		clientID := strings.TrimSpace(req.ClientID)
-		if me.Role != "trainer" || clientID == "" {
+		if !isCoachProfile(me) || clientID == "" {
 			clientID = me.UserID
 		}
 		if !s.canAccessClient(me, clientID) {
@@ -617,7 +617,7 @@ func (s *Service) registerEquipmentRoutes(mux *http.ServeMux) {
 				trainerID = cp.TrainerID
 			}
 		}
-		if me.Role == "trainer" {
+		if isCoachProfile(me) {
 			trainerID = me.UserID
 		}
 
@@ -673,7 +673,7 @@ func (s *Service) registerEquipmentRoutes(mux *http.ServeMux) {
 			return
 		}
 		statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
-		includeAll := me.Role != "trainer" || strings.EqualFold(statusFilter, "all")
+		includeAll := !isCoachProfile(me) || strings.EqualFold(statusFilter, "all")
 
 		s.mu.RLock()
 		submissions, pendingCount := s.listSubmissionsLocked(me, allowed, includeAll, statusFilter)
@@ -690,7 +690,7 @@ func (s *Service) registerEquipmentRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/fitness/equipment/submissions/{id}/decide", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
 		me := s.ensureProfile(u)
-		if me.Role != "trainer" {
+		if !isCoachProfile(me) {
 			http.Error(w, "forbidden: only trainers can review equipment submissions", http.StatusForbidden)
 			return
 		}
@@ -984,7 +984,7 @@ func (s *Service) listSubmissionsLocked(actor *Profile, allowed map[string]bool,
 	out := make([]EquipmentSubmissionView, 0)
 	pendingCount := 0
 	for _, sub := range s.equipmentIntake {
-		visible := allowed[sub.ClientID] || (actor.Role == "trainer" && sub.TrainerID == actor.UserID && len(allowed) == 0)
+		visible := allowed[sub.ClientID] || (isCoachProfile(actor) && sub.TrainerID == actor.UserID && len(allowed) == 0)
 		if !visible {
 			continue
 		}
