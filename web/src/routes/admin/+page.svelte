@@ -176,14 +176,9 @@
 {:else}
   <div class="stack">
     <section class="mwap-card row" style="justify-content:space-between;">
-      <div>
-        <div class="row">
-          <h1 style="margin:0;">Admin Console</h1>
-          <span class="pill pill-admin">Administrator</span>
-        </div>
-        <p class="muted" style="margin:0.2rem 0 0;">
-          View trainer and client directories, assign clients to trainers, and provision Trainer or Client accounts for onboarding and testing.
-        </p>
+      <div class="row">
+        <h1 style="margin:0;">Admin</h1>
+        <span class="pill pill-admin">Administrator</span>
       </div>
       <div class="row">
         <span class="pill">{trainers.length} Trainers</span>
@@ -201,12 +196,7 @@
 
     <!-- Provision Trainer / Client / Support Account -->
     <section class="mwap-card stack">
-      <div>
-        <h2 style="margin:0;">Set Up Trainer or Client Account</h2>
-        <p class="muted" style="margin:0.2rem 0 0;">
-          Pre-provision an account by email (remember to include the email in <code>FITNESS_AUTH_ALLOWED_EMAILS</code> if sign-in allowlisting is enabled). When that user signs in with Google, their role and trainer assignment link automatically.
-        </p>
-      </div>
+      <h2 style="margin:0;">Add User Account</h2>
 
       <form class="stack" onsubmit={createAccount}>
         <div class="grid-3">
@@ -324,17 +314,10 @@
 
     <!-- Clients Directory (Separated From Admin's Own Profile) -->
     <section class="mwap-card stack">
-      <div class="row" style="justify-content:space-between;">
-        <div>
-          <h2 style="margin:0;">Client Profiles &amp; Assignments ({clients.length})</h2>
-          <p class="muted" style="margin:0.2rem 0 0;">
-            Overview of all client names and trainer assignments, kept separate from your personal coaching profile.
-          </p>
-        </div>
-      </div>
+      <h2 style="margin:0;">Clients ({clients.length})</h2>
 
       {#if clients.length === 0}
-        <p class="muted" style="margin:0;">No client profiles created yet. Use the form above to set up a test client.</p>
+        <p class="muted" style="margin:0;">No clients yet.</p>
       {:else}
         <div class="stack" style="gap:0.6rem;">
           {#each clients as cli (cli.user_id)}
@@ -411,7 +394,7 @@
             </div>
             {#if roleKey === 'support'}
               <p class="muted" style="margin:0;">
-                Built workouts &amp; global equipment catalog only — strictly zero access to client profiles, goals, programs, workouts, or trainer notes.
+                Workouts &amp; equipment catalog only (no client data).
               </p>
             {/if}
           </div>

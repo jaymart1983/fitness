@@ -824,19 +824,7 @@
 
 <div class="stack">
   <section class="mwap-card row" style="justify-content:space-between;">
-    <div>
-      <div class="row">
-        <h1 style="margin:0;">Schedule</h1>
-        <span class="pill">{scopeStore.scope.label}</span>
-      </div>
-      <p class="muted" style="margin:0.2rem 0 0;">
-        {#if scopeStore.isTrainer}
-          Program-linked training sessions with Primary/Optional workouts, required Focus Briefs, and smart prior-number pre-fill.
-        {:else}
-          Check in at your gym, log reps &amp; weights, reschedule/cancel sessions, or generate an AI self-scheduled workout.
-        {/if}
-      </p>
-    </div>
+    <h1 style="margin:0;">Schedule</h1>
 
     <div class="row">
       <div class="view-toggle" role="group" aria-label="Schedule view mode">
@@ -1584,12 +1572,7 @@
 
           <!-- Add Exercise On The Fly (Client Flexible Logging & Trainer Quick-Add) -->
           {#if ses.status !== 'canceled'}
-            <div class="row" style="justify-content:space-between;">
-              <span class="muted">
-                {scopeStore.isTrainer
-                  ? 'Modify exercises on the fly or launch In-Person Training above.'
-                  : 'Equipment busy or want extra volume? Add an exercise or skip with a reason.'}
-              </span>
+            <div class="row" style="justify-content:flex-end;">
               <button type="button" class="mwap-btn" onclick={() => openAddExercisePanel(ses)}>
                 {addExSessionId === ses.id ? 'Close Add Exercise' : '+ Add Exercise'}
               </button>

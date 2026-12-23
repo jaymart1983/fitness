@@ -17,14 +17,16 @@ func TestAdminRoleProvisioningAndRBACCapabilities(t *testing.T) {
 		t.Fatalf("admin summary failed (%d): %s", rec.Code, rec.Body.String())
 	}
 	var sumResp struct {
-		Profile      Profile  `json:"profile"`
-		Capabilities []string `json:"capabilities"`
+		Profile         Profile  `json:"profile"`
+		Capabilities    []string `json:"capabilities"`
+		CanPreviewRoles bool     `json:"can_preview_roles"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &sumResp); err != nil {
 		t.Fatalf("decode summary: %v", err)
 	}
-	if sumResp.Profile.Role != RoleAdmin {
-		t.Fatalf("expected env-bootstrapped role=admin, got %q", sumResp.Profile.Role)
+	if sumResp.Profile.Role != RoleAdmin || !sumResp.CanPreviewRoles {
+		t.Fatalf("expected env-bootstrapped role=admin with can_preview_roles=true, got role=%q preview=%v",
+			sumResp.Profile.Role, sumResp.CanPreviewRoles)
 	}
 
 	// 2. Admin provisions a Trainer account and a Client account assigned to that Trainer, plus a Support account.

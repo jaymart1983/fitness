@@ -426,26 +426,7 @@
 
 <div class="stack">
   <section class="mwap-card row header-bar">
-    <div>
-      <h1 style="margin:0;">
-        {#if scopeStore.isTrainer && scopeStore.selectedClient}
-          Workouts — {scopeStore.selectedClient.display_name}
-        {:else if scopeStore.isTrainer && scopeStore.selectedGroup}
-          Workouts — {scopeStore.selectedGroup.name}
-        {:else if scopeStore.isTrainer}
-          Workouts Library &amp; Global Catalog
-        {:else}
-          My Assigned Workouts
-        {/if}
-      </h1>
-      <p class="muted" style="margin:0.2rem 0 0;">
-        {#if scopeStore.isTrainer}
-          Build reusable workouts with multi-clip video, form photos, audio cues, equipment links, default reps/weight, and client visibility.
-        {:else}
-          Read-only library of workouts assigned to you, complete with form media and your prior recorded reps &amp; weights.
-        {/if}
-      </p>
-    </div>
+    <h1 style="margin:0;">Workouts</h1>
 
     {#if scopeStore.isTrainer}
       <div class="row">

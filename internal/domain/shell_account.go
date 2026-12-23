@@ -67,17 +67,18 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 		}
 
 		writeJSON(w, http.StatusOK, map[string]any{
-			"app":             "Fitness",
-			"slug":            "fitness",
-			"profile":         prof,
-			"capabilities":    capabilitiesForRole(prof.Role),
-			"workout_count":   workoutCount,
-			"program_count":   programCount,
-			"session_count":   sessionCount,
-			"equipment_count": equipCount,
-			"pending_checks":  pendingChecks,
-			"unlinked_count":  unlinkedCount,
-			"comms_providers": commsProviders,
+			"app":               "Fitness",
+			"slug":              "fitness",
+			"profile":           prof,
+			"capabilities":      capabilitiesForRole(prof.Role),
+			"can_preview_roles": isAdminProfile(prof) || isBootstrapAdminUser(u),
+			"workout_count":     workoutCount,
+			"program_count":     programCount,
+			"session_count":     sessionCount,
+			"equipment_count":   equipCount,
+			"pending_checks":    pendingChecks,
+			"unlinked_count":    unlinkedCount,
+			"comms_providers":   commsProviders,
 		})
 	})))
 
@@ -462,9 +463,10 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 		u, _ := auth.UserFromContext(r.Context())
 		prof := s.ensureProfileWithRequest(u, r)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"account":      prof,
-			"capabilities": capabilitiesForRole(prof.Role),
-			"logins":       prof.LoginHistory,
+			"account":           prof,
+			"capabilities":      capabilitiesForRole(prof.Role),
+			"can_preview_roles": isAdminProfile(prof) || isBootstrapAdminUser(u),
+			"logins":            prof.LoginHistory,
 		})
 	})))
 

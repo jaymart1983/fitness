@@ -782,9 +782,6 @@
               </p>
             </div>
             <div class="row">
-              <a href="/messages" class="mwap-btn">Messages</a>
-              <a href="/program" class="mwap-btn">Program</a>
-              <a href="/schedule" class="mwap-btn">Schedule</a>
               <button
                 type="button"
                 class="mwap-btn mwap-btn-primary"
@@ -839,15 +836,10 @@
 
         <!-- Trainer-Only Client Notes (Strictly Hidden From Client) -->
         <section class="mwap-card stack trainer-notes-card" aria-label="Trainer-only client notes">
-          <div class="row" style="justify-content:space-between;align-items:flex-start;">
-            <div>
-              <div class="row">
-                <h2 style="margin:0;">Trainer-Only Client Notes</h2>
-                <span class="pill pill-private">Trainer only — hidden from client</span>
-              </div>
-              <p class="muted" style="margin:0.2rem 0 0;">
-                Record personal context (plans, family details, pet names, travel reminders). Never shown to the client or AI auto-replies.
-              </p>
+          <div class="row" style="justify-content:space-between;align-items:center;">
+            <div class="row">
+              <h2 style="margin:0;">Trainer-Only Client Notes</h2>
+              <span class="pill pill-private">Trainer only — hidden from client</span>
             </div>
           </div>
 
@@ -885,9 +877,7 @@
           {#if notesLoading}
             <p class="muted" style="margin:0;">Loading notes…</p>
           {:else if trainerNotes.length === 0}
-            <p class="muted" style="margin:0;">
-              No private notes recorded yet for {scopeStore.selectedClient.display_name}.
-            </p>
+            <p class="muted" style="margin:0;">No notes yet.</p>
           {:else}
             <div class="stack" style="gap:0.6rem;">
               {#each trainerNotes as note (note.id)}
@@ -965,33 +955,12 @@
       {:else if scopeStore.isTrainer}
         <!-- Trainer Aggregate / Group Dashboard Header -->
         <section class="mwap-card row" style="justify-content:space-between;">
-          <div>
-            <div class="row">
-              <h1 style="margin:0;">Dashboard</h1>
-              <span class="pill">{scopeStore.scope.label}</span>
-            </div>
-            <p class="muted" style="margin:0.2rem 0 0;">
-              Aggregated schedule, priority messages, check-ins, and coaching widgets for your active scope.
-            </p>
-          </div>
-          <div class="row">
-            <a href="/schedule" class="mwap-btn">Open Schedule</a>
-            <a href="/workouts" class="mwap-btn mwap-btn-primary">Workout Library</a>
-          </div>
+          <h1 style="margin:0;">Dashboard</h1>
         </section>
       {:else}
         <!-- Client Dashboard Header -->
         <section class="mwap-card row" style="justify-content:space-between;">
-          <div>
-            <h1 style="margin:0;">My Training Dashboard — {scopeStore.me.display_name}</h1>
-            <p class="muted" style="margin:0.2rem 0 0;">
-              Your upcoming workouts, program goals, and direct coaching channel.
-            </p>
-          </div>
-          <div class="row">
-            <a href="/schedule" class="mwap-btn mwap-btn-primary">Schedule / AI Workout</a>
-            <a href="/messages" class="mwap-btn">Messages</a>
-          </div>
+          <h1 style="margin:0;">Dashboard</h1>
         </section>
       {/if}
 
@@ -1028,12 +997,9 @@
       <!-- Two-Column Modular Dashboard Widgets: Upcoming Schedule + Priority Messages/Alerts -->
       <section class="grid-2">
         <div class="mwap-card stack">
-          <div class="row" style="justify-content:space-between;">
-            <h2 style="margin:0;">Upcoming Workouts</h2>
-            <a href="/schedule" class="mwap-btn">View All</a>
-          </div>
+          <h2 style="margin:0;">Upcoming Workouts</h2>
           {#if upcomingSessions.length === 0}
-            <p class="muted" style="margin:0;">No upcoming sessions scheduled yet.</p>
+            <p class="muted" style="margin:0;">No upcoming sessions.</p>
           {:else}
             {#each upcomingSessions as ses (ses.id)}
               <div class="session-row">
@@ -1082,12 +1048,9 @@
         </div>
 
         <div class="mwap-card stack">
-          <div class="row" style="justify-content:space-between;">
-            <h2 style="margin:0;">Priority Messages &amp; Alerts</h2>
-            <a href="/messages" class="mwap-btn">Open Messages</a>
-          </div>
+          <h2 style="margin:0;">Priority Messages &amp; Alerts</h2>
           {#if priorityNotifications.length === 0}
-            <p class="muted" style="margin:0;">All caught up — no unread notifications.</p>
+            <p class="muted" style="margin:0;">No unread alerts.</p>
           {:else}
             {#each priorityNotifications as n (n.id)}
               <a href={n.link_url || '/messages'} class="session-row notif-row">

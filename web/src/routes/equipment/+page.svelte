@@ -515,20 +515,7 @@
     <!-- TRAINER VIEW -->
     <section class="mwap-card stack">
       <div class="row" style="justify-content:space-between;">
-        <div>
-          <h1 style="margin:0;">
-            {#if scopeStore.selectedClient}
-              Equipment — {scopeStore.selectedClient.display_name}
-            {:else if scopeStore.selectedGroup}
-              Equipment — {scopeStore.selectedGroup.name}
-            {:else}
-              Equipment Catalog &amp; AI Review Queue
-            {/if}
-          </h1>
-          <p class="muted" style="margin:0.2rem 0 0;">
-            Manage generic Global equipment, Trainer-private overrides, brand-variation photos, and Client AI gym scans.
-          </p>
-        </div>
+        <h1 style="margin:0;">Equipment</h1>
         <div class="row">
           {#if pendingCount > 0}
             <span class="pill pill-accent">{pendingCount} Pending Review</span>
@@ -538,7 +525,7 @@
             class="mwap-btn mwap-btn-primary"
             onclick={() => (showAddForm = !showAddForm)}
           >
-            {showAddForm ? 'Close Form' : '+ Add Equipment (Global / Private)'}
+            {showAddForm ? 'Close Form' : '+ Add Equipment'}
           </button>
         </div>
       </div>
@@ -607,18 +594,11 @@
     <!-- Prominent Trainer Client AI Intake Review Queue -->
     <section class="mwap-card stack review-queue-card">
       <div class="row" style="justify-content:space-between;">
-        <div>
-          <h2 style="margin:0;">Client AI Intake Review Queue ({pendingSubmissions.length})</h2>
-          <p class="muted" style="margin:0.15rem 0 0;">
-            Review equipment detected from client gym photos/videos. Merge into existing equipment (attaching the brand photo), approve as new Global/Private, or reject/delete.
-          </p>
-        </div>
+        <h2 style="margin:0;">AI Review Queue ({pendingSubmissions.length})</h2>
       </div>
 
       {#if pendingSubmissions.length === 0}
-        <p class="muted" style="margin:0;">
-          All caught up — no pending client AI equipment submissions in the current scope.
-        </p>
+        <p class="muted" style="margin:0;">No pending reviews.</p>
       {:else}
         <div class="stack">
           {#each pendingSubmissions as sub (sub.id)}
@@ -762,9 +742,7 @@
           {/if}
         </div>
         {#if clientItems.length === 0}
-          <p class="muted" style="margin:0;">
-            No confirmed equipment yet. Approve a client AI scan above or link items from the catalog below.
-          </p>
+          <p class="muted" style="margin:0;">No equipment linked.</p>
         {:else}
           <div class="grid-2">
             {#each clientItems as item (item.id)}
@@ -972,11 +950,7 @@
   {:else}
     <!-- CLIENT VIEW -->
     <section class="mwap-card stack">
-      <h1 style="margin:0;">My Gym &amp; Home Equipment</h1>
-      <p class="muted" style="margin:0;">
-        No typing needed: snap photos or record a quick walkthrough video of your gym or home setup.
-        AI identifies each machine and submits it to your Trainer for quick review &amp; linking.
-      </p>
+      <h1 style="margin:0;">Equipment</h1>
       <div class="row">
         <input
           class="mwap-input"
@@ -1001,11 +975,9 @@
 
     <!-- Client Submission Statuses -->
     <section class="mwap-card stack">
-      <h2 style="margin:0;">My Submitted Gym Scans ({submissions.length})</h2>
+      <h2 style="margin:0;">Submitted Gym Scans ({submissions.length})</h2>
       {#if submissions.length === 0}
-        <p class="muted" style="margin:0;">
-          No scans submitted yet. Upload a photo or short video above to let AI map your gym equipment for your Trainer.
-        </p>
+        <p class="muted" style="margin:0;">No scans yet.</p>
       {:else}
         <div class="grid-2">
           {#each submissions as sub (sub.id)}
@@ -1042,11 +1014,9 @@
 
     <!-- Client Confirmed / Matched Gym Equipment -->
     <section class="mwap-card stack">
-      <h2 style="margin:0;">My Matched Gym Equipment ({clientItems.length})</h2>
+      <h2 style="margin:0;">Matched Equipment ({clientItems.length})</h2>
       {#if clientItems.length === 0}
-        <p class="muted" style="margin:0;">
-          Once your Trainer approves or links your gym scan items, your matched equipment appears here.
-        </p>
+        <p class="muted" style="margin:0;">No equipment yet.</p>
       {:else}
         <div class="grid-2">
           {#each clientItems as item (item.id)}

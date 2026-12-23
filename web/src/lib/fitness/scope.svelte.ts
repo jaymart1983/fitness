@@ -105,6 +105,7 @@ class FitnessScopeStore {
   authenticated = $state(false);
   me = $state<FitnessProfile | null>(null);
   capabilities = $state<string[]>([]);
+  canPreviewRoles = $state(false);
   myClients = $state<ClientRosterEntry[]>([]);
   unlinkedClients = $state<ClientRosterEntry[]>([]);
   otherClients = $state<ClientRosterEntry[]>([]);
@@ -187,9 +188,14 @@ class FitnessScopeStore {
 
   async refresh() {
     try {
-      const sum = await apiFetch<{ profile: FitnessProfile; capabilities?: string[] }>('/api/fitness/summary');
+      const sum = await apiFetch<{
+        profile: FitnessProfile;
+        capabilities?: string[];
+        can_preview_roles?: boolean;
+      }>('/api/fitness/summary');
       this.me = sum.profile;
       this.capabilities = sum.capabilities ?? [];
+      this.canPreviewRoles = Boolean(sum.can_preview_roles);
       this.authenticated = true;
 
       if (this.isTrainer) {
@@ -301,8 +307,8 @@ class FitnessScopeStore {
   }
 
   async switchRole() {
-    if (!this.me) return;
-    const nextRole: FitnessRole = this.isTrainer ? 'client' : 'trainer';
+    if (!this.me || !this.canPreviewRoles) return;
+    const nextRole: FitnessRole = this.isTrainer ? 'client' : 'admin';
     await apiFetch(`/api/fitness/profiles/${encodeURIComponent(this.me.user_id)}`, {
       method: 'PUT',
       body: JSON.stringify({ role: nextRole })

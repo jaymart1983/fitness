@@ -166,15 +166,7 @@
 
 <div class="stack">
   <section class="mwap-card row" style="justify-content:space-between;">
-    <div>
-      <h1 style="margin:0;">Account &amp; Notifications</h1>
-      <p class="muted" style="margin:0.25rem 0 0;">
-        Manage your personal profile, preferred gym, messaging opt-outs, security history, and connected Gmail.
-      </p>
-    </div>
-    <button type="button" class="mwap-btn" onclick={() => scopeStore.switchRole()}>
-      {scopeStore.isTrainer ? 'Preview Client UI' : 'Switch to Trainer UI'}
-    </button>
+    <h1 style="margin:0;">Account &amp; Notifications</h1>
   </section>
 
   <!-- Notifications Panel -->
@@ -184,7 +176,7 @@
       <button type="button" class="mwap-btn" onclick={() => scopeStore.refresh()}>Refresh</button>
     </div>
     {#if scopeStore.notifications.length === 0}
-      <p class="muted" style="margin:0;">You are all caught up — no unread notifications.</p>
+      <p class="muted" style="margin:0;">No unread notifications.</p>
     {:else}
       <div class="stack" style="gap:0.5rem;">
         {#each scopeStore.notifications as n (n.id)}
@@ -245,10 +237,7 @@
     </div>
 
     <div class="sub-panel stack">
-      <h3 style="margin:0;">Preferred Gym Lookup</h3>
-      <p class="muted" style="margin:0;">
-        Clients sharing the same preferred gym are automatically grouped in the Trainer's Automatic Gym Groups and used to verify GPS workout check-ins.
-      </p>
+      <h3 style="margin:0;">Preferred Gym</h3>
       <div class="grid-2">
         <label class="field stack">
           <span>Gym Name</span>
@@ -324,17 +313,12 @@
   <!-- Security & Past Login History -->
   <section class="mwap-card stack">
     <div class="row" style="justify-content:space-between;">
-      <div>
-        <h2 style="margin:0;">Security &amp; Past Logins</h2>
-        <p class="muted" style="margin:0.25rem 0 0;">
-          Authentication is protected by Sign in with Google (OIDC + PKCE). Manage your password and 2-Step Verification in your Google Account settings.
-        </p>
-      </div>
+      <h2 style="margin:0;">Security &amp; Past Logins</h2>
       <button type="button" class="mwap-btn" onclick={logoutAllSessions}>Sign Out All Devices</button>
     </div>
 
     {#if logins.length === 0}
-      <p class="muted" style="margin:0;">No login events recorded yet.</p>
+      <p class="muted" style="margin:0;">No logins recorded.</p>
     {:else}
       <div class="table-wrap">
         <table class="logins-table">

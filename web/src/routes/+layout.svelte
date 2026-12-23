@@ -246,13 +246,7 @@
 
         <div class="topbar-right">
           <div class="global-actions">
-            {#if scopeStore.isTrainer}
-              <span class="pill scope-pill">{scopeStore.scope.label}</span>
-            {:else}
-              <span class="pill">Client</span>
-            {/if}
-
-            {#if !scopeStore.isTrainer}
+            {#if !scopeStore.isTrainer && !scopeStore.isSupport}
               <button type="button" class="mwap-btn mwap-btn-primary" onclick={triggerVideoCall}>
                 Call Trainer
               </button>
@@ -306,7 +300,7 @@
                     <span class="pill">{scopeStore.unreadNotificationsCount}</span>
                   {/if}
                 </a>
-                {#if !scopeStore.isSupport}
+                {#if scopeStore.canPreviewRoles}
                   <button
                     type="button"
                     class="mwap-btn"
@@ -316,7 +310,7 @@
                       void scopeStore.switchRole();
                     }}
                   >
-                    {scopeStore.isTrainer ? 'Preview Client UI' : 'Switch to Trainer UI'}
+                    {scopeStore.isTrainer ? 'Preview Client UI' : 'Exit Client Preview'}
                   </button>
                 {/if}
               </div>
@@ -339,36 +333,33 @@
               </a>
             {/each}
           </div>
-          <div class="row" style="justify-content:space-between;">
-            {#if scopeStore.isTrainer}
-              <span class="pill scope-pill">{scopeStore.scope.label}</span>
-            {:else}
-              <span class="pill">Client</span>
-            {/if}
-            {#if !scopeStore.isTrainer}
-              <button
-                type="button"
-                class="mwap-btn mwap-btn-primary compact-btn"
-                onclick={() => {
-                  closeMenus();
-                  void triggerVideoCall();
-                }}
-              >
-                Call Trainer
-              </button>
-            {:else if scopeStore.selectedClient}
-              <button
-                type="button"
-                class="mwap-btn mwap-btn-primary compact-btn"
-                onclick={() => {
-                  closeMenus();
-                  void triggerVideoCall();
-                }}
-              >
-                Call {scopeStore.selectedClient.display_name}
-              </button>
-            {/if}
-          </div>
+          {#if (!scopeStore.isTrainer && !scopeStore.isSupport) || scopeStore.selectedClient}
+            <div class="row" style="justify-content:flex-end;">
+              {#if !scopeStore.isTrainer && !scopeStore.isSupport}
+                <button
+                  type="button"
+                  class="mwap-btn mwap-btn-primary compact-btn"
+                  onclick={() => {
+                    closeMenus();
+                    void triggerVideoCall();
+                  }}
+                >
+                  Call Trainer
+                </button>
+              {:else if scopeStore.selectedClient}
+                <button
+                  type="button"
+                  class="mwap-btn mwap-btn-primary compact-btn"
+                  onclick={() => {
+                    closeMenus();
+                    void triggerVideoCall();
+                  }}
+                >
+                  Call {scopeStore.selectedClient.display_name}
+                </button>
+              {/if}
+            </div>
+          {/if}
         </nav>
       {/if}
     </header>
@@ -422,7 +413,6 @@
                 <strong>{scopeStore.me.display_name}</strong>
                 <span class="pill">All Clients</span>
               </div>
-              <span class="muted small-text">Aggregate view across all assigned clients</span>
             </button>
 
             <!-- 3. Assigned Clients (slightly indented below Trainer's name) -->
@@ -441,8 +431,8 @@
               {#if showAddClient}
                 <form class="inline-form stack" onsubmit={inviteClient}>
                   <input class="mwap-input" placeholder="Client name" bind:value={newClientName} />
-                  <input type="email" class="mwap-input" placeholder="Email (auto-assigns on login)" bind:value={newClientEmail} />
-                  <input type="tel" class="mwap-input" placeholder="Phone (auto-assigns on login)" bind:value={newClientPhone} />
+                  <input type="email" class="mwap-input" placeholder="Email" bind:value={newClientEmail} />
+                  <input type="tel" class="mwap-input" placeholder="Phone" bind:value={newClientPhone} />
                   <input class="mwap-input" placeholder="Preferred gym (optional)" bind:value={newClientGym} />
                   <input class="mwap-input" placeholder="Goals (optional)" bind:value={newClientGoals} />
                   <button type="submit" class="mwap-btn mwap-btn-primary compact-btn" disabled={addingClient}>
@@ -452,9 +442,7 @@
               {/if}
 
               {#if scopeStore.myClients.length === 0}
-                <p class="muted small-text" style="margin:0;">
-                  No assigned clients yet. Pre-add by email/phone or claim an unlinked client above.
-                </p>
+                <p class="muted small-text" style="margin:0;">No clients</p>
               {:else}
                 {#each scopeStore.myClients as cli (cli.user_id)}
                   <button
@@ -518,7 +506,7 @@
             {/if}
 
             {#if scopeStore.manualGroups.length === 0}
-              <p class="muted small-text" style="margin:0;">No manual groups yet.</p>
+              <p class="muted small-text" style="margin:0;">None</p>
             {:else}
               {#each scopeStore.manualGroups as grp (grp.id)}
                 <div class="group-row-wrap">
@@ -547,11 +535,9 @@
             {/if}
 
             <div class="gym-groups-sub stack">
-              <strong class="section-title">Automatic Gym Groups</strong>
+              <strong class="section-title">Gym Groups</strong>
               {#if scopeStore.autoGymGroups.length === 0}
-                <p class="muted small-text" style="margin:0;">
-                  Auto-grouped when clients save a Preferred Gym in Account.
-                </p>
+                <p class="muted small-text" style="margin:0;">None</p>
               {:else}
                 {#each scopeStore.autoGymGroups as gym (gym.id)}
                   <button
@@ -564,18 +550,11 @@
                       <strong>{gym.name}</strong>
                       <span class="pill">{gym.client_ids.length}</span>
                     </div>
-                    <span class="muted small-text">Auto gym group</span>
                   </button>
                 {/each}
               {/if}
             </div>
           </section>
-
-          <div class="col-footer">
-            <button type="button" class="mwap-btn" style="width:100%;" onclick={() => scopeStore.switchRole()}>
-              Preview Client UI
-            </button>
-          </div>
         </aside>
       {/if}
 
@@ -769,10 +748,6 @@
     align-items: center;
     gap: 0.5rem;
   }
-  .scope-pill {
-    border-color: var(--accent);
-    color: var(--accent);
-  }
   .workspace-grid {
     display: grid;
     grid-template-columns: 1fr;
@@ -895,9 +870,5 @@
   .alert-dot {
     color: var(--accent);
     font-weight: 600;
-  }
-  .col-footer {
-    padding-top: 0.65rem;
-    border-top: 1px solid var(--border-subtle);
   }
 </style>

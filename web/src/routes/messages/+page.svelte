@@ -550,21 +550,11 @@
 
 <div class="stack">
   <section class="mwap-card row" style="justify-content:space-between;">
-    <div class="stack" style="gap:0.2rem;">
-      <div class="row">
-        <h1 style="margin:0;">Messages</h1>
-        <span class="pill">{scopeStore.scope.label}</span>
-        {#if scopeStore.isTrainer && trainerEmail}
-          <span class="pill" title="Outbound app email address">From: {trainerEmail}</span>
-        {/if}
-      </div>
-      <p class="muted" style="margin:0;">
-        {#if scopeStore.isTrainer}
-          Three-pane Email, SMS, and Chat inbox with opt-out protection, Chat mirroring, and deduplicated Scheduled Messages.
-        {:else}
-          Unified Email, SMS, and Chat thread with your trainer. Unanswered Email/SMS messages can be replied to directly in Chat.
-        {/if}
-      </p>
+    <div class="row">
+      <h1 style="margin:0;">Messages</h1>
+      {#if scopeStore.isTrainer && trainerEmail}
+        <span class="pill" title="Outbound app email address">From: {trainerEmail}</span>
+      {/if}
     </div>
 
     {#if scopeStore.isTrainer}

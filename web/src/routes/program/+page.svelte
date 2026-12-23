@@ -332,13 +332,7 @@
 <div class="stack program-page">
   <section class="mwap-card stack">
     <div class="row" style="justify-content:space-between;">
-      <div>
-        <h1 style="margin:0;">Program</h1>
-        <p class="muted" style="margin:0.2rem 0 0;">
-          Reverse-chronological Client Goals &amp; Trainer Plan thread with non-destructive recurring schedules.
-        </p>
-      </div>
-      <span class="pill">{scopeStore.scope.label}</span>
+      <h1 style="margin:0;">Program</h1>
     </div>
 
     {#if errorMsg}
