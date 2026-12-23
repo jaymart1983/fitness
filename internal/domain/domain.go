@@ -37,10 +37,11 @@ type Service struct {
 
 	mu sync.RWMutex
 
-	// Issue #1: Profiles, Groups, Login History
+	// Issue #1: Profiles, Groups, Login History, Trainer-Only Client Notes
 	profiles     map[string]*Profile
 	groups       map[string]*ClientGroup
 	loginHistory map[string][]*LoginHistoryEntry
+	trainerNotes map[string][]*TrainerClientNote
 
 	// Issue #3: Omnichannel Messaging
 	messageThreads    map[string]*MessageThread
@@ -85,6 +86,7 @@ func Register(mux *http.ServeMux, deps Dependencies) *Service {
 		profiles:          make(map[string]*Profile),
 		groups:            make(map[string]*ClientGroup),
 		loginHistory:      make(map[string][]*LoginHistoryEntry),
+		trainerNotes:      make(map[string][]*TrainerClientNote),
 		messageThreads:    make(map[string]*MessageThread),
 		messages:          make(map[string][]*Message),
 		scheduledMessages: make(map[string]*ScheduledMessage),
@@ -102,6 +104,8 @@ func Register(mux *http.ServeMux, deps Dependencies) *Service {
 	svc.seedStarterLibrary()
 	svc.wirePlatformHooks()
 	svc.registerShellRoutes(mux)
+	svc.registerAdminRoutes(mux)
+	svc.registerTrainerNoteRoutes(mux)
 	svc.registerWorkoutRoutes(mux)
 	svc.registerProgramRoutes(mux)
 	svc.registerScheduleRoutes(mux)
@@ -233,19 +237,25 @@ func (s *Service) ensureProfileWithRequest(u *auth.User, r *http.Request) *Profi
 
 	lowerEmail := strings.ToLower(strings.TrimSpace(u.Email))
 
-	// Auto-Assignment: if a trainer pre-added a client record by email before the client's
-	// first Google sign-in (even without clicking an invite link), link that record seamlessly.
+	// Auto-Assignment / Pre-Provisioning: if a trainer or admin pre-added a client, trainer,
+	// support, or admin record by email before first Google sign-in, link & preserve its role seamlessly.
 	for oldID, existing := range s.profiles {
-		if existing.Role == "client" && oldID != u.ID && lowerEmail != "" && strings.ToLower(existing.Email) == lowerEmail {
+		if oldID != u.ID && isPreProvisionedID(oldID) && lowerEmail != "" && strings.ToLower(existing.Email) == lowerEmail {
 			s.rekeyInvitedClientLocked(oldID, u, existing)
+			// If env-bootstrapped admin email matches, ensure admin role is active.
+			if isBootstrapAdminEmail(lowerEmail) && existing.Role != RoleAdmin {
+				existing.Role = RoleAdmin
+				existing.Unlinked = false
+				existing.TrainerID = ""
+			}
 			s.recordLoginLocked(u.ID, r)
 			return s.cloneProfileWithLoginsLocked(existing)
 		}
 	}
 
-	role := "client"
-	if u.Role == "admin" {
-		role = "trainer"
+	role := RoleClient
+	if isBootstrapAdminUser(u) {
+		role = RoleAdmin
 	}
 	name := u.DisplayName
 	if name == "" {
@@ -292,7 +302,7 @@ func (s *Service) ensureProfileWithRequest(u *auth.User, r *http.Request) *Profi
 	return snap
 }
 
-// rekeyInvitedClientLocked transfers a pre-added invite profile (oldID) to the real authenticated user ID.
+// rekeyInvitedClientLocked transfers a pre-added/pre-provisioned profile (oldID) to the real authenticated user ID.
 func (s *Service) rekeyInvitedClientLocked(oldID string, u *auth.User, existing *Profile) {
 	existing.UserID = u.ID
 	if u.DisplayName != "" {
@@ -301,18 +311,46 @@ func (s *Service) rekeyInvitedClientLocked(oldID string, u *auth.User, existing 
 	if u.Email != "" && existing.Email == "" {
 		existing.Email = strings.ToLower(strings.TrimSpace(u.Email))
 	}
-	existing.Unlinked = false
+	if existing.Role != RoleClient || existing.TrainerID != "" {
+		existing.Unlinked = false
+	}
 	existing.UpdatedAt = time.Now().UTC()
 	delete(s.profiles, oldID)
 	s.profiles[u.ID] = existing
 
+	// If a pre-provisioned trainer/admin rekeys on first login, update any clients assigned to oldID.
+	for _, p := range s.profiles {
+		if p.TrainerID == oldID {
+			p.TrainerID = u.ID
+		}
+		if p.InvitedByTrainerID == oldID {
+			p.InvitedByTrainerID = u.ID
+		}
+		for i, tid := range p.SharedWithTrainerIDs {
+			if tid == oldID {
+				p.SharedWithTrainerIDs[i] = u.ID
+			}
+		}
+	}
+
 	// Update any manual group membership referencing oldID.
 	for _, g := range s.groups {
+		if g.TrainerID == oldID {
+			g.TrainerID = u.ID
+		}
 		for i, cid := range g.ClientIDs {
 			if cid == oldID {
 				g.ClientIDs[i] = u.ID
 			}
 		}
+	}
+	// Preserve any trainer-only client notes recorded before the client's first login.
+	if notes, ok := s.trainerNotes[oldID]; ok && len(notes) > 0 {
+		for _, n := range notes {
+			n.ClientID = u.ID
+		}
+		s.trainerNotes[u.ID] = append(s.trainerNotes[u.ID], notes...)
+		delete(s.trainerNotes, oldID)
 	}
 }
 
@@ -350,6 +388,14 @@ func (s *Service) autoAssignByPhoneLocked(p *Profile) bool {
 						g.ClientIDs[i] = p.UserID
 					}
 				}
+			}
+			// Preserve any trainer-only client notes recorded on the placeholder invite.
+			if notes, ok := s.trainerNotes[inviteID]; ok && len(notes) > 0 {
+				for _, n := range notes {
+					n.ClientID = p.UserID
+				}
+				s.trainerNotes[p.UserID] = append(s.trainerNotes[p.UserID], notes...)
+				delete(s.trainerNotes, inviteID)
 			}
 			delete(s.profiles, inviteID)
 			return true
@@ -407,18 +453,19 @@ func (s *Service) cloneProfileWithLoginsLocked(p *Profile) *Profile {
 	return cp
 }
 
-// canAccessClient checks multi-trainer ownership and explicit sharing rules:
+// canAccessClient checks capability-based multi-trainer ownership and explicit sharing rules:
+//   - Support role NEVER has access to client-specific data.
 //   - A client can access their own record.
-//   - A managing trainer (client.TrainerID == actor.UserID) has full access.
-//   - Another trainer has access ONLY if actor.UserID is in client.SharedWithTrainerIDs.
+//   - A managing trainer/admin (client.TrainerID == actor.UserID) has full access.
+//   - Another trainer/admin has access ONLY if actor.UserID is in client.SharedWithTrainerIDs.
 func (s *Service) canAccessClient(actor *Profile, clientID string) bool {
-	if actor == nil || clientID == "" {
+	if actor == nil || clientID == "" || !hasCapability(actor, CapClientData) {
 		return false
 	}
 	if actor.UserID == clientID {
 		return true
 	}
-	if actor.Role != "trainer" {
+	if !isCoachProfile(actor) {
 		return false
 	}
 	s.mu.RLock()
@@ -433,19 +480,37 @@ func (s *Service) canAccessClient(actor *Profile, clientID string) bool {
 	return slices.Contains(client.SharedWithTrainerIDs, actor.UserID)
 }
 
+// canManageClientNotes enforces strict trainer/admin-only authorization for private client notes.
+// Clients and support users can NEVER read or modify trainer notes — not even for their own clientID.
+func (s *Service) canManageClientNotes(actor *Profile, clientID string) bool {
+	if !isCoachProfile(actor) || clientID == "" || actor.UserID == clientID {
+		return false
+	}
+	s.mu.RLock()
+	client, ok := s.profiles[clientID]
+	s.mu.RUnlock()
+	if !ok || client.Role != RoleClient {
+		return false
+	}
+	if client.TrainerID == actor.UserID {
+		return true
+	}
+	return slices.Contains(client.SharedWithTrainerIDs, actor.UserID)
+}
+
 func (s *Service) accessibleClientIDs(actor *Profile) map[string]bool {
 	out := make(map[string]bool)
-	if actor == nil {
+	if actor == nil || !hasCapability(actor, CapClientData) {
 		return out
 	}
-	if actor.Role != "trainer" {
+	if !isCoachProfile(actor) {
 		out[actor.UserID] = true
 		return out
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, p := range s.profiles {
-		if p.Role != "client" || p.Unlinked {
+		if p.Role != RoleClient || p.Unlinked {
 			continue
 		}
 		if p.TrainerID == actor.UserID || slices.Contains(p.SharedWithTrainerIDs, actor.UserID) {
@@ -458,7 +523,7 @@ func (s *Service) accessibleClientIDs(actor *Profile) map[string]bool {
 // deriveAutoGymGroupsLocked builds Automatic Gym Groups from assigned clients who share
 // the same non-empty preferred_gym_name.
 func (s *Service) deriveAutoGymGroupsLocked(trainer *Profile) []ClientGroup {
-	if trainer == nil || trainer.Role != "trainer" {
+	if !isCoachProfile(trainer) {
 		return []ClientGroup{}
 	}
 	byGym := make(map[string][]string)
@@ -509,7 +574,7 @@ func (s *Service) resolveScopeClientIDs(actor *Profile, clientID, groupID string
 		return map[string]bool{clientID: true}, http.StatusOK, ""
 	}
 	allowed := s.accessibleClientIDs(actor)
-	if groupID == "" || actor.Role != "trainer" {
+	if groupID == "" || !isCoachProfile(actor) {
 		return allowed, http.StatusOK, ""
 	}
 

@@ -64,6 +64,17 @@ func (s *Service) registerScheduleRoutes(mux *http.ServeMux) {
 	// GET & POST /api/fitness/schedule/{id}/logs — View or record actual reps/weight per workout in a session.
 	mux.Handle("GET /api/fitness/schedule/{id}/logs", reqAuth(http.HandlerFunc(s.handleListSessionLogs)))
 	mux.Handle("POST /api/fitness/schedule/{id}/logs", reqAuth(http.HandlerFunc(s.handleRecordSessionLog)))
+
+	// POST /api/fitness/schedule/{id}/in-person/start — Trainer launches In-Person Training mode on a client's session.
+	mux.Handle("POST /api/fitness/schedule/{id}/in-person/start", reqAuth(http.HandlerFunc(s.handleStartInPersonTraining)))
+
+	// POST & DELETE /api/fitness/schedule/{id}/exercises — Trainer adds/removes any exercise on the fly;
+	// Client can add exercises and remove only client-added exercises (403 on trainer-added).
+	mux.Handle("POST /api/fitness/schedule/{id}/exercises", reqAuth(http.HandlerFunc(s.handleAddSessionExercise)))
+	mux.Handle("DELETE /api/fitness/schedule/{id}/exercises/{workoutId}", reqAuth(http.HandlerFunc(s.handleRemoveSessionExercise)))
+
+	// POST /api/fitness/schedule/{id}/exercises/{workoutId}/skip — Skip/unskip an exercise with a persisted reason.
+	mux.Handle("POST /api/fitness/schedule/{id}/exercises/{workoutId}/skip", reqAuth(http.HandlerFunc(s.handleSkipSessionExercise)))
 }
 
 // parseScheduleScope extracts client_id and group_id from either explicit query params
@@ -186,7 +197,7 @@ func (s *Service) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if me.Role != "trainer" {
+	if !isCoachProfile(me) {
 		req.ClientID = me.UserID
 		req.IsSelfScheduled = true
 	} else {
@@ -206,7 +217,7 @@ func (s *Service) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	req.Notes = strings.TrimSpace(req.Notes)
 
 	// Trainer-created sessions MUST link to a Program and include a required Focus Brief.
-	if me.Role == "trainer" && !req.IsSelfScheduled {
+	if isCoachProfile(me) && !req.IsSelfScheduled {
 		if req.ProgramID == "" {
 			http.Error(w, "trainer-created sessions must link to a program_id", http.StatusBadRequest)
 			return
@@ -234,9 +245,23 @@ func (s *Service) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	if req.Status == "" {
 		req.Status = "scheduled"
 	}
+	nowUTC := now.UTC()
+	if isCoachProfile(me) && (req.InPerson || req.TrainingMode == "in_person") {
+		req.InPerson = true
+		req.TrainingMode = "in_person"
+		req.ConductedByTrainerID = me.UserID
+		req.ConductedByTrainerName = me.DisplayName
+		req.InPersonStartedAt = &nowUTC
+	} else {
+		req.InPerson = false
+		req.TrainingMode = "independent"
+		req.ConductedByTrainerID = ""
+		req.ConductedByTrainerName = ""
+		req.InPersonStartedAt = nil
+	}
 
 	s.mu.Lock()
-	if me.Role == "trainer" && !req.IsSelfScheduled {
+	if isCoachProfile(me) && !req.IsSelfScheduled {
 		prg, ok := s.programs[req.ProgramID]
 		if !ok {
 			s.mu.Unlock()
@@ -258,8 +283,12 @@ func (s *Service) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Smart prior-performance pre-fill for primary & optional workouts.
-	req.PrimaryWorkouts = s.hydrateSessionWorkoutsLocked(req.ClientID, req.PrimaryWorkouts)
-	req.OptionalWorkouts = s.hydrateSessionWorkoutsLocked(req.ClientID, req.OptionalWorkouts)
+	addedRole := "client"
+	if isCoachProfile(me) {
+		addedRole = "trainer"
+	}
+	req.PrimaryWorkouts = stampWorkoutOrigin(s.hydrateSessionWorkoutsLocked(req.ClientID, req.PrimaryWorkouts), addedRole, me.UserID, nowUTC)
+	req.OptionalWorkouts = stampWorkoutOrigin(s.hydrateSessionWorkoutsLocked(req.ClientID, req.OptionalWorkouts), addedRole, me.UserID, nowUTC)
 
 	if req.WorkoutTitle == "" {
 		if len(req.PrimaryWorkouts) > 0 && req.PrimaryWorkouts[0].WorkoutTitle != "" {
@@ -306,6 +335,8 @@ func (s *Service) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		StartTime         *string               `json:"start_time"`
 		DurationMinutes   *int                  `json:"duration_minutes"`
 		Status            *string               `json:"status"`
+		TrainingMode      *string               `json:"training_mode"`
+		InPerson          *bool                 `json:"in_person"`
 		FocusText         *string               `json:"focus_text"`
 		FocusVideoAssetID *string               `json:"focus_video_asset_id"`
 		FocusAudioAssetID *string               `json:"focus_audio_asset_id"`
@@ -344,7 +375,7 @@ func (s *Service) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	isTrainer := me.Role == "trainer"
+	isTrainer := isCoachProfile(me)
 	if isTrainer {
 		if req.ProgramID != nil {
 			pid := strings.TrimSpace(*req.ProgramID)
@@ -373,6 +404,39 @@ func (s *Service) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "focus brief is required (focus_text, focus_video_asset_id, or focus_audio_asset_id)", http.StatusBadRequest)
 			return
 		}
+		if req.InPerson != nil {
+			ses.InPerson = *req.InPerson
+			if ses.InPerson {
+				ses.TrainingMode = "in_person"
+				if ses.ConductedByTrainerID == "" {
+					ses.ConductedByTrainerID = me.UserID
+					ses.ConductedByTrainerName = me.DisplayName
+				}
+				if ses.InPersonStartedAt == nil {
+					t := time.Now().UTC()
+					ses.InPersonStartedAt = &t
+				}
+			} else {
+				ses.TrainingMode = "independent"
+			}
+		} else if req.TrainingMode != nil {
+			tm := strings.TrimSpace(*req.TrainingMode)
+			if tm == "in_person" {
+				ses.TrainingMode = "in_person"
+				ses.InPerson = true
+				if ses.ConductedByTrainerID == "" {
+					ses.ConductedByTrainerID = me.UserID
+					ses.ConductedByTrainerName = me.DisplayName
+				}
+				if ses.InPersonStartedAt == nil {
+					t := time.Now().UTC()
+					ses.InPersonStartedAt = &t
+				}
+			} else if tm == "independent" {
+				ses.TrainingMode = "independent"
+				ses.InPerson = false
+			}
+		}
 	}
 
 	if isTrainer || ses.IsSelfScheduled {
@@ -391,11 +455,26 @@ func (s *Service) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 		if req.DurationMinutes != nil && *req.DurationMinutes > 0 {
 			ses.DurationMinutes = *req.DurationMinutes
 		}
+		nowUTC := time.Now().UTC()
+		addedRole := "client"
+		if isTrainer {
+			addedRole = "trainer"
+		}
 		if req.PrimaryWorkouts != nil {
-			ses.PrimaryWorkouts = s.hydrateSessionWorkoutsLocked(ses.ClientID, *req.PrimaryWorkouts)
+			if !isTrainer && dropsTrainerExercise(ses, ses.PrimaryWorkouts, *req.PrimaryWorkouts) {
+				http.Error(w, "clients cannot remove trainer-added exercises; use skip with a reason instead", http.StatusForbidden)
+				return
+			}
+			hydrated := s.hydrateSessionWorkoutsLocked(ses.ClientID, *req.PrimaryWorkouts)
+			ses.PrimaryWorkouts = mergeWorkoutMetadata(ses, ses.PrimaryWorkouts, hydrated, addedRole, me.UserID, nowUTC)
 		}
 		if req.OptionalWorkouts != nil {
-			ses.OptionalWorkouts = s.hydrateSessionWorkoutsLocked(ses.ClientID, *req.OptionalWorkouts)
+			if !isTrainer && dropsTrainerExercise(ses, ses.OptionalWorkouts, *req.OptionalWorkouts) {
+				http.Error(w, "clients cannot remove trainer-added exercises; use skip with a reason instead", http.StatusForbidden)
+				return
+			}
+			hydrated := s.hydrateSessionWorkoutsLocked(ses.ClientID, *req.OptionalWorkouts)
+			ses.OptionalWorkouts = mergeWorkoutMetadata(ses, ses.OptionalWorkouts, hydrated, addedRole, me.UserID, nowUTC)
 		}
 		if req.SetsReps != nil {
 			ses.SetsReps = strings.TrimSpace(*req.SetsReps)
@@ -456,7 +535,7 @@ func (s *Service) handleDeleteSchedule(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Clients cannot delete Program-linked sessions (must reschedule or cancel instead).
-	if me.Role != "trainer" && (programID != "" || !isSelfScheduled) {
+	if !isCoachProfile(me) && (programID != "" || !isSelfScheduled) {
 		http.Error(w, "clients cannot delete program-linked sessions; reschedule or cancel instead", http.StatusForbidden)
 		return
 	}
@@ -593,7 +672,7 @@ func (s *Service) handleRescheduleSession(w http.ResponseWriter, r *http.Request
 	s.mu.Unlock()
 
 	notified := false
-	if me.Role != "trainer" {
+	if !isCoachProfile(me) {
 		body := fmt.Sprintf("%s rescheduled %q from %s %s to %s %s",
 			clientName, cp.WorkoutTitle, prevDate, prevTime, cp.ScheduledDate, cp.StartTime)
 		if req.Reason != "" {
@@ -873,6 +952,28 @@ func (s *Service) handleRecordSessionLog(w http.ResponseWriter, r *http.Request)
 	req.ClientID = ses.ClientID
 	req.RecordedAt = now
 	req.Notes = strings.TrimSpace(req.Notes)
+	req.SkipReason = strings.TrimSpace(req.SkipReason)
+	req.LoggedByUserID = me.UserID
+	req.LoggedByRole = me.Role
+
+	// Sync origin and skip state with matching session exercise item.
+	if item := findSessionExerciseMut(ses, req.WorkoutID, ""); item != nil {
+		req.AddedByRole = effectiveAddedByRole(ses, *item)
+		req.AddedByUserID = item.AddedByUserID
+		if req.Skipped {
+			item.Skipped = true
+			item.SkipReason = req.SkipReason
+			t := now
+			item.SkippedAt = &t
+			item.SkippedByUserID = me.UserID
+			req.Completed = false
+		} else if req.Completed {
+			item.Skipped = false
+			item.SkipReason = ""
+			item.SkippedAt = nil
+			item.SkippedByUserID = ""
+		}
+	}
 
 	// Upsert by workout_id within the session so repeated saves update cleanly.
 	var saved *SessionWorkoutLog
@@ -902,12 +1003,441 @@ func (s *Service) handleRecordSessionLog(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusCreated, saved)
 }
 
+func (s *Service) handleStartInPersonTraining(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	me := s.ensureProfile(u)
+	id := r.PathValue("id")
+
+	if !isCoachProfile(me) {
+		http.Error(w, "forbidden: only trainers can start in-person training mode", http.StatusForbidden)
+		return
+	}
+
+	s.mu.RLock()
+	ses, ok := s.sessions[id]
+	if !ok {
+		s.mu.RUnlock()
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	clientID := ses.ClientID
+	s.mu.RUnlock()
+
+	if !s.canAccessClient(me, clientID) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	s.mu.Lock()
+	ses, ok = s.sessions[id]
+	if !ok {
+		s.mu.Unlock()
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	if ses.Status == "canceled" {
+		s.mu.Unlock()
+		http.Error(w, "cannot start in-person training on a canceled session", http.StatusBadRequest)
+		return
+	}
+
+	now := time.Now().UTC()
+	ses.InPerson = true
+	ses.TrainingMode = "in_person"
+	ses.ConductedByTrainerID = me.UserID
+	ses.ConductedByTrainerName = me.DisplayName
+	if ses.InPersonStartedAt == nil {
+		t := now
+		ses.InPersonStartedAt = &t
+	}
+	if ses.Status == "" || ses.Status == "scheduled" || ses.Status == "rescheduled" {
+		ses.Status = "in_progress"
+	}
+	ses.UpdatedAt = now
+	cp := cloneSession(ses)
+
+	rawLogs := s.sessionLogs[id]
+	logs := make([]*SessionWorkoutLog, 0, len(rawLogs))
+	for _, lg := range rawLogs {
+		c := *lg
+		logs = append(logs, &c)
+	}
+	s.mu.Unlock()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"session": cp,
+		"logs":    logs,
+	})
+}
+
+func (s *Service) handleAddSessionExercise(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	me := s.ensureProfile(u)
+	id := r.PathValue("id")
+
+	var req struct {
+		WorkoutID    string  `json:"workout_id"`
+		WorkoutTitle string  `json:"workout_title"`
+		Bucket       string  `json:"bucket"` // "primary" | "optional"
+		TargetSets   int     `json:"target_sets"`
+		TargetReps   int     `json:"target_reps"`
+		TargetWeight float64 `json:"target_weight"`
+		Unit         string  `json:"unit"`
+		Notes        string  `json:"notes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	req.WorkoutID = strings.TrimSpace(req.WorkoutID)
+	req.WorkoutTitle = strings.TrimSpace(req.WorkoutTitle)
+	req.Notes = strings.TrimSpace(req.Notes)
+	if req.WorkoutID == "" && req.WorkoutTitle == "" {
+		http.Error(w, "workout_id or workout_title is required", http.StatusBadRequest)
+		return
+	}
+	bucket := strings.ToLower(strings.TrimSpace(req.Bucket))
+	if bucket != "optional" {
+		bucket = "primary"
+	}
+
+	s.mu.RLock()
+	ses, ok := s.sessions[id]
+	if !ok {
+		s.mu.RUnlock()
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	clientID := ses.ClientID
+	s.mu.RUnlock()
+
+	if !s.canAccessClient(me, clientID) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	s.mu.Lock()
+	ses, ok = s.sessions[id]
+	if !ok {
+		s.mu.Unlock()
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	if ses.Status == "canceled" {
+		s.mu.Unlock()
+		http.Error(w, "cannot add exercises to a canceled session", http.StatusBadRequest)
+		return
+	}
+
+	wid := req.WorkoutID
+	if wid == "" {
+		wid = "custom-" + newID()[:10]
+	}
+	// Ensure unique workout_id within the session if the same exercise is added twice.
+	if findSessionExerciseMut(ses, wid, "") != nil {
+		wid = wid + "-" + newID()[:6]
+	}
+
+	item := SessionWorkoutItem{
+		WorkoutID:    wid,
+		WorkoutTitle: req.WorkoutTitle,
+		TargetSets:   req.TargetSets,
+		TargetReps:   req.TargetReps,
+		TargetWeight: req.TargetWeight,
+		Unit:         strings.TrimSpace(req.Unit),
+		Notes:        req.Notes,
+	}
+	// If the caller picked a library workout, hydrate prior history/defaults before uniquifying ID.
+	if req.WorkoutID != "" && req.TargetSets == 0 && req.TargetReps == 0 && req.TargetWeight == 0 {
+		wkt := s.workouts[req.WorkoutID]
+		hist := s.collectWorkoutHistoryLocked(ses.ClientID, req.WorkoutID)
+		suggested, _ := s.computeWorkoutTargetsLocked(wkt, hist)
+		if item.WorkoutTitle == "" {
+			item.WorkoutTitle = suggested.WorkoutTitle
+		}
+		item.TargetSets = suggested.TargetSets
+		item.TargetReps = suggested.TargetReps
+		item.TargetWeight = suggested.TargetWeight
+		if item.Unit == "" {
+			item.Unit = suggested.Unit
+		}
+		item.UsedPriorNumbers = suggested.UsedPriorNumbers
+	} else {
+		if item.WorkoutTitle == "" && req.WorkoutID != "" {
+			if wkt, exists := s.workouts[req.WorkoutID]; exists {
+				item.WorkoutTitle = wkt.Title
+			}
+		}
+		if item.TargetSets <= 0 {
+			item.TargetSets = 3
+		}
+		if item.TargetReps <= 0 {
+			item.TargetReps = 10
+		}
+		if item.Unit == "" {
+			item.Unit = "lb"
+		}
+	}
+
+	now := time.Now().UTC()
+	addedRole := "client"
+	if isCoachProfile(me) {
+		addedRole = "trainer"
+	}
+	item.AddedByRole = addedRole
+	item.AddedByUserID = me.UserID
+	t := now
+	item.AddedAt = &t
+
+	if bucket == "optional" {
+		ses.OptionalWorkouts = append(ses.OptionalWorkouts, item)
+	} else {
+		ses.PrimaryWorkouts = append(ses.PrimaryWorkouts, item)
+	}
+	ses.UpdatedAt = now
+	cp := cloneSession(ses)
+	s.mu.Unlock()
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"session":  cp,
+		"exercise": item,
+		"bucket":   bucket,
+	})
+}
+
+func (s *Service) handleRemoveSessionExercise(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	me := s.ensureProfile(u)
+	id := r.PathValue("id")
+	workoutID := strings.TrimSpace(r.PathValue("workoutId"))
+	bucketHint := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("bucket")))
+
+	if workoutID == "" {
+		http.Error(w, "workoutId is required", http.StatusBadRequest)
+		return
+	}
+
+	s.mu.RLock()
+	ses, ok := s.sessions[id]
+	if !ok {
+		s.mu.RUnlock()
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	clientID := ses.ClientID
+	s.mu.RUnlock()
+
+	if !s.canAccessClient(me, clientID) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	s.mu.Lock()
+	ses, ok = s.sessions[id]
+	if !ok {
+		s.mu.Unlock()
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+
+	foundBucket := ""
+	foundIdx := -1
+	var foundItem SessionWorkoutItem
+
+	if bucketHint == "" || bucketHint == "primary" {
+		for i, item := range ses.PrimaryWorkouts {
+			if item.WorkoutID == workoutID {
+				foundBucket = "primary"
+				foundIdx = i
+				foundItem = item
+				break
+			}
+		}
+	}
+	if foundIdx == -1 && (bucketHint == "" || bucketHint == "optional") {
+		for i, item := range ses.OptionalWorkouts {
+			if item.WorkoutID == workoutID {
+				foundBucket = "optional"
+				foundIdx = i
+				foundItem = item
+				break
+			}
+		}
+	}
+	if foundIdx == -1 {
+		s.mu.Unlock()
+		http.Error(w, "exercise not found in session", http.StatusNotFound)
+		return
+	}
+
+	// Clients cannot remove trainer-added exercises; they may only remove exercises they added themselves.
+	if !isCoachProfile(me) && effectiveAddedByRole(ses, foundItem) != "client" {
+		s.mu.Unlock()
+		http.Error(w, "clients cannot remove trainer-added exercises; use skip with a reason instead", http.StatusForbidden)
+		return
+	}
+
+	if foundBucket == "primary" {
+		ses.PrimaryWorkouts = append(ses.PrimaryWorkouts[:foundIdx], ses.PrimaryWorkouts[foundIdx+1:]...)
+	} else {
+		ses.OptionalWorkouts = append(ses.OptionalWorkouts[:foundIdx], ses.OptionalWorkouts[foundIdx+1:]...)
+	}
+	ses.UpdatedAt = time.Now().UTC()
+	cp := cloneSession(ses)
+	s.mu.Unlock()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"session":            cp,
+		"removed_workout_id": workoutID,
+		"bucket":             foundBucket,
+	})
+}
+
+func (s *Service) handleSkipSessionExercise(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	me := s.ensureProfile(u)
+	id := r.PathValue("id")
+	workoutID := strings.TrimSpace(r.PathValue("workoutId"))
+	if workoutID == "" {
+		http.Error(w, "workoutId is required", http.StatusBadRequest)
+		return
+	}
+
+	var req struct {
+		Skipped *bool  `json:"skipped"`
+		Reason  string `json:"reason"`
+		Bucket  string `json:"bucket"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	skipped := true
+	if req.Skipped != nil {
+		skipped = *req.Skipped
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if skipped && reason == "" {
+		http.Error(w, "skip reason is required", http.StatusBadRequest)
+		return
+	}
+
+	s.mu.RLock()
+	ses, ok := s.sessions[id]
+	if !ok {
+		s.mu.RUnlock()
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	clientID := ses.ClientID
+	s.mu.RUnlock()
+
+	if !s.canAccessClient(me, clientID) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	s.mu.Lock()
+	ses, ok = s.sessions[id]
+	if !ok {
+		s.mu.Unlock()
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+
+	isOptional := false
+	item := findSessionExerciseMut(ses, workoutID, strings.ToLower(strings.TrimSpace(req.Bucket)))
+	if item == nil {
+		s.mu.Unlock()
+		http.Error(w, "exercise not found in session", http.StatusNotFound)
+		return
+	}
+	for i := range ses.OptionalWorkouts {
+		if &ses.OptionalWorkouts[i] == item {
+			isOptional = true
+			break
+		}
+	}
+
+	now := time.Now().UTC()
+	if skipped {
+		item.Skipped = true
+		item.SkipReason = reason
+		t := now
+		item.SkippedAt = &t
+		item.SkippedByUserID = me.UserID
+	} else {
+		item.Skipped = false
+		item.SkipReason = ""
+		item.SkippedAt = nil
+		item.SkippedByUserID = ""
+	}
+
+	// Upsert matching workout log so trainer history & reporting show skipped exercises + reasons.
+	var savedLog *SessionWorkoutLog
+	for _, lg := range s.sessionLogs[id] {
+		if lg.WorkoutID == workoutID {
+			lg.Skipped = skipped
+			lg.SkipReason = item.SkipReason
+			if skipped {
+				lg.Completed = false
+			}
+			lg.LoggedByUserID = me.UserID
+			lg.LoggedByRole = me.Role
+			lg.AddedByRole = effectiveAddedByRole(ses, *item)
+			lg.AddedByUserID = item.AddedByUserID
+			lg.RecordedAt = now
+			cpLog := *lg
+			savedLog = &cpLog
+			break
+		}
+	}
+	if savedLog == nil {
+		lg := &SessionWorkoutLog{
+			ID:               "slog-" + newID()[:12],
+			SessionID:        id,
+			ClientID:         ses.ClientID,
+			WorkoutID:        item.WorkoutID,
+			WorkoutTitle:     item.WorkoutTitle,
+			IsOptional:       isOptional,
+			TargetSets:       item.TargetSets,
+			TargetReps:       item.TargetReps,
+			TargetWeight:     item.TargetWeight,
+			Unit:             firstNonEmpty(item.Unit, "lb"),
+			UsedPriorNumbers: item.UsedPriorNumbers,
+			Completed:        false,
+			Skipped:          skipped,
+			SkipReason:       item.SkipReason,
+			LoggedByUserID:   me.UserID,
+			LoggedByRole:     me.Role,
+			AddedByRole:      effectiveAddedByRole(ses, *item),
+			AddedByUserID:    item.AddedByUserID,
+			RecordedAt:       now,
+		}
+		s.sessionLogs[id] = append(s.sessionLogs[id], lg)
+		cpLog := *lg
+		savedLog = &cpLog
+	}
+
+	if ses.Status == "" || ses.Status == "scheduled" || ses.Status == "rescheduled" {
+		ses.Status = "in_progress"
+	}
+	ses.UpdatedAt = now
+	cp := cloneSession(ses)
+	s.mu.Unlock()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"session": cp,
+		"log":     savedLog,
+	})
+}
+
 func (s *Service) handleActiveWorkout(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.UserFromContext(r.Context())
 	me := s.ensureProfile(u)
 
 	clientID := strings.TrimSpace(r.URL.Query().Get("client_id"))
-	if clientID == "" || me.Role != "trainer" {
+	if clientID == "" || !isCoachProfile(me) {
 		clientID = me.UserID
 	}
 	if !s.canAccessClient(me, clientID) {
@@ -982,7 +1512,7 @@ func (s *Service) handleAIGenerateSchedule(w http.ResponseWriter, r *http.Reques
 	}
 
 	clientID := strings.TrimSpace(req.ClientID)
-	if clientID == "" || me.Role != "trainer" {
+	if clientID == "" || !isCoachProfile(me) {
 		clientID = me.UserID
 	}
 	if !s.canAccessClient(me, clientID) {
@@ -1157,6 +1687,14 @@ func (s *Service) handleAIGenerateSchedule(w http.ResponseWriter, r *http.Reques
 	if activeProgram != nil {
 		programID = activeProgram.ID
 	}
+	nowUTC := now.UTC()
+	addedRole := "client"
+	if isCoachProfile(me) {
+		addedRole = "trainer"
+	}
+	primary = stampWorkoutOrigin(primary, addedRole, me.UserID, nowUTC)
+	optional = stampWorkoutOrigin(optional, addedRole, me.UserID, nowUTC)
+
 	ses := &ScheduledSession{
 		ID:               "ses-" + newID()[:12],
 		ProgramID:        programID,
@@ -1167,13 +1705,15 @@ func (s *Service) handleAIGenerateSchedule(w http.ResponseWriter, r *http.Reques
 		StartTime:        req.StartTime,
 		DurationMinutes:  req.DurationMinutes,
 		Status:           "scheduled",
+		TrainingMode:     "independent",
+		InPerson:         false,
 		IsSelfScheduled:  true,
 		AIGenerated:      mode == "ai",
 		FocusText:        focusText,
 		PrimaryWorkouts:  primary,
 		OptionalWorkouts: optional,
-		CreatedAt:        now.UTC(),
-		UpdatedAt:        now.UTC(),
+		CreatedAt:        nowUTC,
+		UpdatedAt:        nowUTC,
 	}
 	if len(primary) > 0 {
 		ses.WorkoutID = primary[0].WorkoutID
@@ -1363,11 +1903,131 @@ func haversineMeters(lat1, lng1, lat2, lng2 float64) float64 {
 	return earthRadiusM * c
 }
 
+func effectiveAddedByRole(ses *ScheduledSession, item SessionWorkoutItem) string {
+	if item.AddedByRole != "" {
+		return item.AddedByRole
+	}
+	if ses != nil && ses.IsSelfScheduled {
+		return "client"
+	}
+	return "trainer"
+}
+
+func stampWorkoutOrigin(items []SessionWorkoutItem, role, userID string, now time.Time) []SessionWorkoutItem {
+	if len(items) == 0 {
+		return items
+	}
+	out := make([]SessionWorkoutItem, len(items))
+	for i, item := range items {
+		if item.AddedByRole == "" {
+			item.AddedByRole = role
+		}
+		if item.AddedByUserID == "" {
+			item.AddedByUserID = userID
+		}
+		if item.AddedAt == nil {
+			t := now
+			item.AddedAt = &t
+		}
+		out[i] = item
+	}
+	return out
+}
+
+func dropsTrainerExercise(ses *ScheduledSession, existing, updated []SessionWorkoutItem) bool {
+	present := make(map[string]bool, len(updated))
+	for _, it := range updated {
+		present[it.WorkoutID] = true
+	}
+	for _, old := range existing {
+		if effectiveAddedByRole(ses, old) == "trainer" && !present[old.WorkoutID] {
+			return true
+		}
+	}
+	return false
+}
+
+func mergeWorkoutMetadata(ses *ScheduledSession, existing, updated []SessionWorkoutItem, addedRole, userID string, now time.Time) []SessionWorkoutItem {
+	byID := make(map[string]SessionWorkoutItem, len(existing))
+	for _, old := range existing {
+		byID[old.WorkoutID] = old
+	}
+	out := make([]SessionWorkoutItem, len(updated))
+	for i, item := range updated {
+		if old, ok := byID[item.WorkoutID]; ok {
+			item.AddedByRole = effectiveAddedByRole(ses, old)
+			item.AddedByUserID = old.AddedByUserID
+			item.AddedAt = old.AddedAt
+			if !item.Skipped && old.Skipped {
+				item.Skipped = old.Skipped
+				item.SkipReason = old.SkipReason
+				item.SkippedAt = old.SkippedAt
+				item.SkippedByUserID = old.SkippedByUserID
+			}
+		} else {
+			item.AddedByRole = addedRole
+			item.AddedByUserID = userID
+			t := now
+			item.AddedAt = &t
+		}
+		out[i] = item
+	}
+	return out
+}
+
+func findSessionExerciseMut(ses *ScheduledSession, workoutID, bucketHint string) *SessionWorkoutItem {
+	if bucketHint == "" || bucketHint == "primary" {
+		for i := range ses.PrimaryWorkouts {
+			if ses.PrimaryWorkouts[i].WorkoutID == workoutID {
+				return &ses.PrimaryWorkouts[i]
+			}
+		}
+	}
+	if bucketHint == "" || bucketHint == "optional" {
+		for i := range ses.OptionalWorkouts {
+			if ses.OptionalWorkouts[i].WorkoutID == workoutID {
+				return &ses.OptionalWorkouts[i]
+			}
+		}
+	}
+	return nil
+}
+
 func cloneSession(ses *ScheduledSession) *ScheduledSession {
 	cp := *ses
-	cp.PrimaryWorkouts = append([]SessionWorkoutItem(nil), ses.PrimaryWorkouts...)
-	cp.OptionalWorkouts = append([]SessionWorkoutItem(nil), ses.OptionalWorkouts...)
+	if len(ses.PrimaryWorkouts) > 0 {
+		cp.PrimaryWorkouts = make([]SessionWorkoutItem, len(ses.PrimaryWorkouts))
+		for i, item := range ses.PrimaryWorkouts {
+			if item.AddedAt != nil {
+				t := *item.AddedAt
+				item.AddedAt = &t
+			}
+			if item.SkippedAt != nil {
+				t := *item.SkippedAt
+				item.SkippedAt = &t
+			}
+			cp.PrimaryWorkouts[i] = item
+		}
+	}
+	if len(ses.OptionalWorkouts) > 0 {
+		cp.OptionalWorkouts = make([]SessionWorkoutItem, len(ses.OptionalWorkouts))
+		for i, item := range ses.OptionalWorkouts {
+			if item.AddedAt != nil {
+				t := *item.AddedAt
+				item.AddedAt = &t
+			}
+			if item.SkippedAt != nil {
+				t := *item.SkippedAt
+				item.SkippedAt = &t
+			}
+			cp.OptionalWorkouts[i] = item
+		}
+	}
 	cp.FormCheckMediaIDs = append([]string(nil), ses.FormCheckMediaIDs...)
+	if ses.InPersonStartedAt != nil {
+		t := *ses.InPersonStartedAt
+		cp.InPersonStartedAt = &t
+	}
 	if ses.CompletedAt != nil {
 		t := *ses.CompletedAt
 		cp.CompletedAt = &t

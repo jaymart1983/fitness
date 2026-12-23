@@ -360,23 +360,6 @@
       </div>
     {/if}
   </section>
-
-  <!-- Payment Info Placeholder (Future) -->
-  <section class="mwap-card stack">
-    <div class="row" style="justify-content:space-between;">
-      <h2 style="margin:0;">
-        {scopeStore.isTrainer ? 'Trainer Payout Method' : 'Client Billing Method'}
-      </h2>
-      <span class="pill">Coming Soon</span>
-    </div>
-    <p class="muted" style="margin:0;">
-      {#if scopeStore.isTrainer}
-        Connect a bank account or payout provider to receive client coaching payments automatically.
-      {:else}
-        Add a card or billing method for recurring coaching plans and session packages.
-      {/if}
-    </p>
-  </section>
 </div>
 
 <style>

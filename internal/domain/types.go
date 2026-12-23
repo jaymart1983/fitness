@@ -120,6 +120,20 @@ type LoginHistoryEntry struct {
 	LoggedInAt time.Time `json:"logged_in_at"`
 }
 
+// TrainerClientNote holds strictly trainer-only personal/contextual notes about a client
+// (e.g., personal plans, family details, pet names, reminders). Stored separately from
+// Profile and never exposed to clients, AI auto-replies, or client-accessible MCP tools.
+type TrainerClientNote struct {
+	ID         string    `json:"id"`
+	ClientID   string    `json:"client_id"`
+	TrainerID  string    `json:"trainer_id"`
+	AuthorName string    `json:"author_name"`
+	Body       string    `json:"body"`
+	Pinned     bool      `json:"pinned"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
 // NotificationItem represents an actionable alert surfaced in the Profile Avatar badge & Account view.
 type NotificationItem struct {
 	ID         string    `json:"id"`
@@ -235,51 +249,63 @@ type ProgramEntry struct {
 
 // SessionWorkoutItem represents a primary or optional workout attached to a ScheduledSession.
 type SessionWorkoutItem struct {
-	WorkoutID        string  `json:"workout_id"`
-	WorkoutTitle     string  `json:"workout_title"`
-	TargetSets       int     `json:"target_sets"`
-	TargetReps       int     `json:"target_reps"`
-	TargetWeight     float64 `json:"target_weight"`
-	Unit             string  `json:"unit,omitempty"` // "lb" | "kg"
-	UsedPriorNumbers bool    `json:"used_prior_numbers"`
-	Notes            string  `json:"notes,omitempty"`
+	WorkoutID        string     `json:"workout_id"`
+	WorkoutTitle     string     `json:"workout_title"`
+	TargetSets       int        `json:"target_sets"`
+	TargetReps       int        `json:"target_reps"`
+	TargetWeight     float64    `json:"target_weight"`
+	Unit             string     `json:"unit,omitempty"` // "lb" | "kg"
+	UsedPriorNumbers bool       `json:"used_prior_numbers"`
+	Notes            string     `json:"notes,omitempty"`
+	AddedByRole      string     `json:"added_by_role,omitempty"` // "trainer" | "client"
+	AddedByUserID    string     `json:"added_by_user_id,omitempty"`
+	AddedAt          *time.Time `json:"added_at,omitempty"`
+	Skipped          bool       `json:"skipped,omitempty"`
+	SkipReason       string     `json:"skip_reason,omitempty"`
+	SkippedAt        *time.Time `json:"skipped_at,omitempty"`
+	SkippedByUserID  string     `json:"skipped_by_user_id,omitempty"`
 }
 
 // ScheduledSession represents a workout session on a client's calendar.
 type ScheduledSession struct {
-	ID                string               `json:"id"`
-	ProgramID         string               `json:"program_id,omitempty"`
-	ClientID          string               `json:"client_id"`
-	TrainerID         string               `json:"trainer_id"`
-	WorkoutID         string               `json:"workout_id,omitempty"`
-	WorkoutTitle      string               `json:"workout_title"`
-	ScheduledDate     string               `json:"scheduled_date"` // YYYY-MM-DD
-	StartTime         string               `json:"start_time,omitempty"`
-	DurationMinutes   int                  `json:"duration_minutes,omitempty"`
-	Status            string               `json:"status,omitempty"` // "scheduled" | "in_progress" | "completed" | "canceled" | "rescheduled"
-	IsSelfScheduled   bool                 `json:"is_self_scheduled"`
-	AIGenerated       bool                 `json:"ai_generated"`
-	FocusText         string               `json:"focus_text,omitempty"`
-	FocusVideoAssetID string               `json:"focus_video_asset_id,omitempty"`
-	FocusAudioAssetID string               `json:"focus_audio_asset_id,omitempty"`
-	PrimaryWorkouts   []SessionWorkoutItem `json:"primary_workouts,omitempty"`
-	OptionalWorkouts  []SessionWorkoutItem `json:"optional_workouts,omitempty"`
-	SetsReps          string               `json:"sets_reps"`
-	Notes             string               `json:"notes"`
-	Completed         bool                 `json:"completed"`
-	CompletedAt       *time.Time           `json:"completed_at,omitempty"`
-	CheckedInAt       *time.Time           `json:"checked_in_at,omitempty"`
-	CheckInLat        *float64             `json:"checkin_lat,omitempty"`
-	CheckInLng        *float64             `json:"checkin_lng,omitempty"`
-	CheckInDistanceM  *float64             `json:"checkin_distance_m,omitempty"`
-	CheckInVerified   bool                 `json:"checkin_verified"`
-	CanceledReason    string               `json:"canceled_reason,omitempty"`
-	FormCheckMediaIDs []string             `json:"form_check_media_ids,omitempty"`
-	CreatedAt         time.Time            `json:"created_at"`
-	UpdatedAt         time.Time            `json:"updated_at,omitempty"`
+	ID                     string               `json:"id"`
+	ProgramID              string               `json:"program_id,omitempty"`
+	ClientID               string               `json:"client_id"`
+	TrainerID              string               `json:"trainer_id"`
+	WorkoutID              string               `json:"workout_id,omitempty"`
+	WorkoutTitle           string               `json:"workout_title"`
+	ScheduledDate          string               `json:"scheduled_date"` // YYYY-MM-DD
+	StartTime              string               `json:"start_time,omitempty"`
+	DurationMinutes        int                  `json:"duration_minutes,omitempty"`
+	Status                 string               `json:"status,omitempty"`        // "scheduled" | "in_progress" | "completed" | "canceled" | "rescheduled"
+	TrainingMode           string               `json:"training_mode,omitempty"` // "independent" | "in_person"
+	InPerson               bool                 `json:"in_person"`
+	ConductedByTrainerID   string               `json:"conducted_by_trainer_id,omitempty"`
+	ConductedByTrainerName string               `json:"conducted_by_trainer_name,omitempty"`
+	InPersonStartedAt      *time.Time           `json:"in_person_started_at,omitempty"`
+	IsSelfScheduled        bool                 `json:"is_self_scheduled"`
+	AIGenerated            bool                 `json:"ai_generated"`
+	FocusText              string               `json:"focus_text,omitempty"`
+	FocusVideoAssetID      string               `json:"focus_video_asset_id,omitempty"`
+	FocusAudioAssetID      string               `json:"focus_audio_asset_id,omitempty"`
+	PrimaryWorkouts        []SessionWorkoutItem `json:"primary_workouts,omitempty"`
+	OptionalWorkouts       []SessionWorkoutItem `json:"optional_workouts,omitempty"`
+	SetsReps               string               `json:"sets_reps"`
+	Notes                  string               `json:"notes"`
+	Completed              bool                 `json:"completed"`
+	CompletedAt            *time.Time           `json:"completed_at,omitempty"`
+	CheckedInAt            *time.Time           `json:"checked_in_at,omitempty"`
+	CheckInLat             *float64             `json:"checkin_lat,omitempty"`
+	CheckInLng             *float64             `json:"checkin_lng,omitempty"`
+	CheckInDistanceM       *float64             `json:"checkin_distance_m,omitempty"`
+	CheckInVerified        bool                 `json:"checkin_verified"`
+	CanceledReason         string               `json:"canceled_reason,omitempty"`
+	FormCheckMediaIDs      []string             `json:"form_check_media_ids,omitempty"`
+	CreatedAt              time.Time            `json:"created_at"`
+	UpdatedAt              time.Time            `json:"updated_at,omitempty"`
 }
 
-// SessionWorkoutLog records actual reps/weight completed by a client for a workout in a session.
+// SessionWorkoutLog records actual reps/weight completed or skipped for a workout in a session.
 type SessionWorkoutLog struct {
 	ID               string    `json:"id"`
 	SessionID        string    `json:"session_id"`
@@ -296,6 +322,12 @@ type SessionWorkoutLog struct {
 	Unit             string    `json:"unit"`
 	UsedPriorNumbers bool      `json:"used_prior_numbers"`
 	Completed        bool      `json:"completed"`
+	Skipped          bool      `json:"skipped"`
+	SkipReason       string    `json:"skip_reason,omitempty"`
+	LoggedByUserID   string    `json:"logged_by_user_id,omitempty"`
+	LoggedByRole     string    `json:"logged_by_role,omitempty"`
+	AddedByRole      string    `json:"added_by_role,omitempty"`
+	AddedByUserID    string    `json:"added_by_user_id,omitempty"`
 	Notes            string    `json:"notes,omitempty"`
 	RecordedAt       time.Time `json:"recorded_at"`
 }

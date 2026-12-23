@@ -9,14 +9,38 @@
 
   let { children }: { children: Snippet } = $props();
 
-  const navItems = [
-    { href: '/', label: 'Dashboard' },
-    { href: '/messages', label: 'Messages' },
-    { href: '/program', label: 'Program' },
-    { href: '/schedule', label: 'Schedule' },
+  interface NavItem {
+    href: string;
+    label: string;
+    requiresCapability?: string;
+  }
+
+  const allNavItems: NavItem[] = [
+    { href: '/', label: 'Dashboard', requiresCapability: 'client.data' },
+    { href: '/messages', label: 'Messages', requiresCapability: 'client.data' },
+    { href: '/program', label: 'Program', requiresCapability: 'client.data' },
+    { href: '/schedule', label: 'Schedule', requiresCapability: 'client.data' },
     { href: '/workouts', label: 'Workouts' },
-    { href: '/equipment', label: 'Equipment' }
+    { href: '/equipment', label: 'Equipment' },
+    { href: '/admin', label: 'Admin', requiresCapability: 'admin.panel' }
   ];
+
+  const navItems = $derived(
+    allNavItems.filter((item) => !item.requiresCapability || scopeStore.hasCapability(item.requiresCapability))
+  );
+
+  function roleLabel(role: string): string {
+    switch (role) {
+      case 'admin':
+        return 'Administrator';
+      case 'trainer':
+        return 'Trainer';
+      case 'support':
+        return 'Support';
+      default:
+        return 'Client';
+    }
+  }
 
   // Trainer: Invite / Pre-Add Client form
   let showAddClient = $state(false);
@@ -35,6 +59,32 @@
   let creatingGroup = $state(false);
 
   let claimingId = $state('');
+
+  // Mobile navigation drawer & profile control menu state
+  let mobileNavOpen = $state(false);
+  let profileMenuOpen = $state(false);
+
+  function closeMenus() {
+    mobileNavOpen = false;
+    profileMenuOpen = false;
+  }
+
+  function toggleMobileNav() {
+    mobileNavOpen = !mobileNavOpen;
+    if (mobileNavOpen) profileMenuOpen = false;
+  }
+
+  function toggleProfileMenu() {
+    profileMenuOpen = !profileMenuOpen;
+    if (profileMenuOpen) mobileNavOpen = false;
+  }
+
+  $effect(() => {
+    // Close mobile drawers whenever route changes.
+    void $page.url.pathname;
+    mobileNavOpen = false;
+    profileMenuOpen = false;
+  });
 
   function initials(name: string): string {
     const parts = (name || 'U').trim().split(/\s+/);
@@ -159,60 +209,168 @@
 {:else}
   <div class="shell">
     <header class="topbar mwap-card">
-      <div class="left-brand">
-        <a
-          href="/account"
-          class="avatar-link"
-          title="Account & Notifications ({scopeStore.me.display_name})"
-          aria-label="Account and Notifications"
-        >
-          {#if scopeStore.me.avatar_asset_id}
-            <img
-              src="/api/media/{encodeURIComponent(scopeStore.me.avatar_asset_id)}"
-              alt={scopeStore.me.display_name}
-              class="avatar-img"
-            />
-          {:else}
-            <span class="avatar-initials">{initials(scopeStore.me.display_name)}</span>
-          {/if}
-          {#if scopeStore.unreadNotificationsCount > 0}
-            <span class="avatar-badge" aria-label="{scopeStore.unreadNotificationsCount} notifications">
-              {scopeStore.unreadNotificationsCount > 99 ? '99+' : scopeStore.unreadNotificationsCount}
-            </span>
-          {/if}
-        </a>
-        <a href="/" class="brand">Fitness</a>
-      </div>
-
-      <nav class="nav-links" aria-label="Main navigation">
-        {#each navItems as item (item.href)}
-          <a
-            href={item.href}
-            class="nav-item"
-            class:active={isNavActive(item.href, $page.url.pathname)}
+      <div class="topbar-main">
+        <div class="topbar-left">
+          <button
+            type="button"
+            class="mwap-btn mobile-menu-btn"
+            aria-label={mobileNavOpen ? 'Close navigation menu' : 'Open navigation menu'}
+            aria-expanded={mobileNavOpen}
+            aria-controls="mobile-nav-drawer"
+            onclick={toggleMobileNav}
           >
-            {item.label}
-          </a>
-        {/each}
-      </nav>
-
-      <div class="global-actions">
-        {#if scopeStore.isTrainer}
-          <span class="pill scope-pill">{scopeStore.scope.label}</span>
-        {:else}
-          <span class="pill">Client</span>
-        {/if}
-
-        {#if !scopeStore.isTrainer}
-          <button type="button" class="mwap-btn mwap-btn-primary" onclick={triggerVideoCall}>
-            Call Trainer
+            {#if mobileNavOpen}
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+                <path d="M18 6L6 18M6 6l12 12" />
+              </svg>
+            {:else}
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
+                <path d="M4 6h16M4 12h16M4 18h16" />
+              </svg>
+            {/if}
           </button>
-        {:else if scopeStore.selectedClient}
-          <button type="button" class="mwap-btn mwap-btn-primary" onclick={triggerVideoCall}>
-            Call {scopeStore.selectedClient.display_name}
-          </button>
-        {/if}
+          <a href="/" class="brand" onclick={closeMenus}>Fitness</a>
+        </div>
+
+        <nav class="nav-links" aria-label="Main navigation">
+          {#each navItems as item (item.href)}
+            <a
+              href={item.href}
+              class="nav-item"
+              class:active={isNavActive(item.href, $page.url.pathname)}
+            >
+              {item.label}
+            </a>
+          {/each}
+        </nav>
+
+        <div class="topbar-right">
+          <div class="global-actions">
+            {#if scopeStore.isTrainer}
+              <span class="pill scope-pill">{scopeStore.scope.label}</span>
+            {:else}
+              <span class="pill">Client</span>
+            {/if}
+
+            {#if !scopeStore.isTrainer}
+              <button type="button" class="mwap-btn mwap-btn-primary" onclick={triggerVideoCall}>
+                Call Trainer
+              </button>
+            {:else if scopeStore.selectedClient}
+              <button type="button" class="mwap-btn mwap-btn-primary" onclick={triggerVideoCall}>
+                Call {scopeStore.selectedClient.display_name}
+              </button>
+            {/if}
+          </div>
+
+          <div class="profile-control">
+            <button
+              type="button"
+              class="avatar-link"
+              title="Profile & Account ({scopeStore.me.display_name})"
+              aria-label="Open profile menu"
+              aria-expanded={profileMenuOpen}
+              aria-controls="topbar-profile-menu"
+              onclick={toggleProfileMenu}
+            >
+              {#if scopeStore.me.avatar_asset_id}
+                <img
+                  src="/api/media/{encodeURIComponent(scopeStore.me.avatar_asset_id)}"
+                  alt={scopeStore.me.display_name}
+                  class="avatar-img"
+                />
+              {:else}
+                <span class="avatar-initials">{initials(scopeStore.me.display_name)}</span>
+              {/if}
+              {#if scopeStore.unreadNotificationsCount > 0}
+                <span class="avatar-badge" aria-label="{scopeStore.unreadNotificationsCount} notifications">
+                  {scopeStore.unreadNotificationsCount > 99 ? '99+' : scopeStore.unreadNotificationsCount}
+                </span>
+              {/if}
+            </button>
+
+            {#if profileMenuOpen}
+              <div id="topbar-profile-menu" class="profile-menu mwap-card stack" role="menu">
+                <div class="stack" style="gap:0.15rem;">
+                  <strong>{scopeStore.me.display_name}</strong>
+                  <span class="muted small-text">{roleLabel(scopeStore.role)}</span>
+                </div>
+                {#if scopeStore.isAdmin}
+                  <a href="/admin" class="mwap-btn" role="menuitem" onclick={closeMenus}>
+                    Admin Console
+                  </a>
+                {/if}
+                <a href="/account" class="mwap-btn" role="menuitem" onclick={closeMenus}>
+                  Account &amp; Notifications
+                  {#if scopeStore.unreadNotificationsCount > 0}
+                    <span class="pill">{scopeStore.unreadNotificationsCount}</span>
+                  {/if}
+                </a>
+                {#if !scopeStore.isSupport}
+                  <button
+                    type="button"
+                    class="mwap-btn"
+                    role="menuitem"
+                    onclick={() => {
+                      closeMenus();
+                      void scopeStore.switchRole();
+                    }}
+                  >
+                    {scopeStore.isTrainer ? 'Preview Client UI' : 'Switch to Trainer UI'}
+                  </button>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        </div>
       </div>
+
+      {#if mobileNavOpen}
+        <nav id="mobile-nav-drawer" class="mobile-nav-drawer stack" aria-label="Mobile navigation">
+          <div class="mobile-nav-links">
+            {#each navItems as item (item.href)}
+              <a
+                href={item.href}
+                class="nav-item"
+                class:active={isNavActive(item.href, $page.url.pathname)}
+                onclick={closeMenus}
+              >
+                {item.label}
+              </a>
+            {/each}
+          </div>
+          <div class="row" style="justify-content:space-between;">
+            {#if scopeStore.isTrainer}
+              <span class="pill scope-pill">{scopeStore.scope.label}</span>
+            {:else}
+              <span class="pill">Client</span>
+            {/if}
+            {#if !scopeStore.isTrainer}
+              <button
+                type="button"
+                class="mwap-btn mwap-btn-primary compact-btn"
+                onclick={() => {
+                  closeMenus();
+                  void triggerVideoCall();
+                }}
+              >
+                Call Trainer
+              </button>
+            {:else if scopeStore.selectedClient}
+              <button
+                type="button"
+                class="mwap-btn mwap-btn-primary compact-btn"
+                onclick={() => {
+                  closeMenus();
+                  void triggerVideoCall();
+                }}
+              >
+                Call {scopeStore.selectedClient.display_name}
+              </button>
+            {/if}
+          </div>
+        </nav>
+      {/if}
     </header>
 
     {#if scopeStore.callError}
@@ -453,15 +611,50 @@
   }
   .topbar {
     display: flex;
-    flex-wrap: wrap;
+    flex-direction: column;
+    gap: 0.75rem;
+  }
+  .topbar-main {
+    display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 0.75rem;
+    width: 100%;
   }
-  .left-brand {
+  .topbar-left {
     display: flex;
     align-items: center;
-    gap: 0.7rem;
+    gap: 0.65rem;
+    min-width: 0;
+  }
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    margin-left: auto;
+  }
+  .mobile-menu-btn {
+    display: none;
+    width: 42px;
+    height: 42px;
+    min-height: 42px;
+    padding: 0;
+    flex-shrink: 0;
+  }
+  .profile-control {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+  }
+  .profile-menu {
+    position: absolute;
+    top: calc(100% + 0.5rem);
+    right: 0;
+    min-width: 220px;
+    z-index: 40;
+    gap: 0.5rem;
+    padding: 0.8rem;
   }
   .avatar-link {
     position: relative;
@@ -470,12 +663,49 @@
     justify-content: center;
     width: 42px;
     height: 42px;
+    padding: 0;
     border-radius: 999px;
     border: 2px solid var(--accent);
     background: var(--surface-2);
     color: var(--text);
     text-decoration: none;
+    cursor: pointer;
     flex-shrink: 0;
+  }
+  .mobile-nav-drawer {
+    padding-top: 0.65rem;
+    border-top: 1px solid var(--border-subtle);
+    gap: 0.65rem;
+  }
+  .mobile-nav-links {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.4rem;
+  }
+  @media (max-width: 768px) {
+    .shell {
+      padding: 0.65rem;
+    }
+    .topbar {
+      padding: 0.65rem 0.8rem;
+    }
+    .topbar-main {
+      flex-wrap: nowrap;
+      justify-content: space-between;
+    }
+    .mobile-menu-btn {
+      display: inline-flex;
+    }
+    .nav-links,
+    .global-actions {
+      display: none;
+    }
+    .topbar-left {
+      flex: 1;
+    }
+    .topbar-right {
+      margin-left: 0;
+    }
   }
   .avatar-link:hover {
     text-decoration: none;

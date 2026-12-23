@@ -19,6 +19,9 @@
     target_weight: number;
     unit?: string;
     used_prior_numbers: boolean;
+    added_by_role?: string;
+    skipped?: boolean;
+    skip_reason?: string;
   }
 
   interface ScheduledSession {
@@ -30,6 +33,10 @@
     start_time?: string;
     duration_minutes?: number;
     status?: string;
+    training_mode?: string;
+    in_person?: boolean;
+    conducted_by_trainer_name?: string;
+    is_self_scheduled?: boolean;
     focus_text?: string;
     focus_video_asset_id?: string;
     focus_audio_asset_id?: string;
@@ -55,6 +62,17 @@
     notes?: string;
   }
 
+  interface TrainerClientNote {
+    id: string;
+    client_id: string;
+    trainer_id: string;
+    author_name: string;
+    body: string;
+    pinned: boolean;
+    created_at: string;
+    updated_at: string;
+  }
+
   let summary = $state<Summary | null>(null);
   let sessions = $state<ScheduledSession[]>([]);
   let clientNames = $state<Record<string, string>>({});
@@ -65,6 +83,10 @@
   let showFullDashboardOverride = $state(false);
   let checkingIn = $state(false);
   let activeStatusMsg = $state('');
+  let activeAddTitle = $state('');
+  let activeAddBucket = $state<'primary' | 'optional'>('optional');
+  let activeSkipWorkoutId = $state('');
+  let activeSkipReason = $state('');
   let activeLogDrafts = $state<
     Record<string, { sets: number; reps: number; weight: number; unit: string; completed: boolean; notes: string }>
   >({});
@@ -74,6 +96,18 @@
   let editNote = $state('');
   let shareTrainerId = $state('');
   let statusSaved = $state('');
+
+  // Trainer-only private client notes state (never fetched or rendered for clients)
+  let trainerNotes = $state<TrainerClientNote[]>([]);
+  let notesLoading = $state(false);
+  let newNoteBody = $state('');
+  let newNotePinned = $state(false);
+  let noteSaving = $state(false);
+  let noteFeedback = $state('');
+  let noteError = $state('');
+  let editingNoteId = $state<string | null>(null);
+  let editingNoteBody = $state('');
+  let editingNotePinned = $state(false);
 
   const upcomingSessions = $derived(
     sessions.filter((s) => !s.completed && s.status !== 'completed' && s.status !== 'canceled').slice(0, 6)
@@ -212,6 +246,51 @@
     await loadDashboard();
   }
 
+  async function addActiveExercise(e: SubmitEvent) {
+    e.preventDefault();
+    if (!activeSession || !activeAddTitle.trim()) return;
+    await apiFetch(`/api/fitness/schedule/${encodeURIComponent(activeSession.id)}/exercises`, {
+      method: 'POST',
+      body: JSON.stringify({
+        workout_title: activeAddTitle.trim(),
+        bucket: activeAddBucket
+      })
+    });
+    activeStatusMsg = `Added "${activeAddTitle.trim()}" to workout.`;
+    activeAddTitle = '';
+    await loadDashboard();
+  }
+
+  async function removeActiveExercise(workoutId: string, bucket: 'primary' | 'optional') {
+    if (!activeSession) return;
+    await apiFetch(
+      `/api/fitness/schedule/${encodeURIComponent(activeSession.id)}/exercises/${encodeURIComponent(workoutId)}?bucket=${bucket}`,
+      { method: 'DELETE' }
+    );
+    activeStatusMsg = 'Exercise removed.';
+    await loadDashboard();
+  }
+
+  async function submitActiveSkip(workoutId: string, bucket: 'primary' | 'optional', skipped: boolean) {
+    if (!activeSession) return;
+    const reason = activeSkipReason.trim();
+    if (skipped && !reason) {
+      activeStatusMsg = 'Please enter a reason for skipping this exercise.';
+      return;
+    }
+    await apiFetch(
+      `/api/fitness/schedule/${encodeURIComponent(activeSession.id)}/exercises/${encodeURIComponent(workoutId)}/skip`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ skipped, reason, bucket })
+      }
+    );
+    activeSkipWorkoutId = '';
+    activeSkipReason = '';
+    activeStatusMsg = skipped ? 'Exercise skipped with reason saved.' : 'Skip cleared.';
+    await loadDashboard();
+  }
+
   async function saveClientStatus(e: SubmitEvent) {
     e.preventDefault();
     const cli = scopeStore.selectedClient;
@@ -253,6 +332,151 @@
     await loadDashboard();
   }
 
+  function formatNoteTimestamp(iso: string): string {
+    try {
+      return new Date(iso).toLocaleString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: 'numeric',
+        minute: '2-digit'
+      });
+    } catch {
+      return iso;
+    }
+  }
+
+  async function loadTrainerNotes(clientId: string) {
+    if (!scopeStore.isTrainer || !clientId) {
+      trainerNotes = [];
+      return;
+    }
+    notesLoading = true;
+    noteError = '';
+    try {
+      const res = await apiFetch<{ notes: TrainerClientNote[] }>(
+        `/api/fitness/clients/${encodeURIComponent(clientId)}/notes`
+      );
+      trainerNotes = res.notes ?? [];
+    } catch (err) {
+      noteError = err instanceof Error ? err.message : 'Unable to load trainer notes.';
+      trainerNotes = [];
+    } finally {
+      notesLoading = false;
+    }
+  }
+
+  async function addTrainerNote(e: SubmitEvent) {
+    e.preventDefault();
+    const cli = scopeStore.selectedClient;
+    if (!scopeStore.isTrainer || !cli || !newNoteBody.trim() || noteSaving) return;
+    noteSaving = true;
+    noteFeedback = '';
+    noteError = '';
+    try {
+      await apiFetch<TrainerClientNote>(`/api/fitness/clients/${encodeURIComponent(cli.user_id)}/notes`, {
+        method: 'POST',
+        body: JSON.stringify({
+          body: newNoteBody.trim(),
+          pinned: newNotePinned
+        })
+      });
+      newNoteBody = '';
+      newNotePinned = false;
+      noteFeedback = 'Note saved.';
+      await loadTrainerNotes(cli.user_id);
+    } catch (err) {
+      noteError = err instanceof Error ? err.message : 'Failed to save note.';
+    } finally {
+      noteSaving = false;
+    }
+  }
+
+  function startEditNote(note: TrainerClientNote) {
+    editingNoteId = note.id;
+    editingNoteBody = note.body;
+    editingNotePinned = note.pinned;
+    noteFeedback = '';
+    noteError = '';
+  }
+
+  function cancelEditNote() {
+    editingNoteId = null;
+    editingNoteBody = '';
+    editingNotePinned = false;
+  }
+
+  async function saveEditNote(note: TrainerClientNote) {
+    const cli = scopeStore.selectedClient;
+    if (!scopeStore.isTrainer || !cli || !editingNoteBody.trim() || noteSaving) return;
+    noteSaving = true;
+    noteFeedback = '';
+    noteError = '';
+    try {
+      await apiFetch<TrainerClientNote>(
+        `/api/fitness/clients/${encodeURIComponent(cli.user_id)}/notes/${encodeURIComponent(note.id)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            body: editingNoteBody.trim(),
+            pinned: editingNotePinned
+          })
+        }
+      );
+      editingNoteId = null;
+      noteFeedback = 'Note updated.';
+      await loadTrainerNotes(cli.user_id);
+    } catch (err) {
+      noteError = err instanceof Error ? err.message : 'Failed to update note.';
+    } finally {
+      noteSaving = false;
+    }
+  }
+
+  async function togglePinNote(note: TrainerClientNote) {
+    const cli = scopeStore.selectedClient;
+    if (!scopeStore.isTrainer || !cli || noteSaving) return;
+    noteSaving = true;
+    noteError = '';
+    try {
+      await apiFetch<TrainerClientNote>(
+        `/api/fitness/clients/${encodeURIComponent(cli.user_id)}/notes/${encodeURIComponent(note.id)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ pinned: !note.pinned })
+        }
+      );
+      await loadTrainerNotes(cli.user_id);
+    } catch (err) {
+      noteError = err instanceof Error ? err.message : 'Failed to update pin state.';
+    } finally {
+      noteSaving = false;
+    }
+  }
+
+  async function deleteTrainerNote(note: TrainerClientNote) {
+    const cli = scopeStore.selectedClient;
+    if (!scopeStore.isTrainer || !cli || noteSaving) return;
+    noteSaving = true;
+    noteFeedback = '';
+    noteError = '';
+    try {
+      await apiFetch(
+        `/api/fitness/clients/${encodeURIComponent(cli.user_id)}/notes/${encodeURIComponent(note.id)}`,
+        { method: 'DELETE' }
+      );
+      if (editingNoteId === note.id) {
+        cancelEditNote();
+      }
+      noteFeedback = 'Note deleted.';
+      await loadTrainerNotes(cli.user_id);
+    } catch (err) {
+      noteError = err instanceof Error ? err.message : 'Failed to delete note.';
+    } finally {
+      noteSaving = false;
+    }
+  }
+
   $effect(() => {
     void scopeStore.scopeQueryString;
     const cli = scopeStore.selectedClient;
@@ -261,8 +485,16 @@
       editNote = cli.status_note || '';
     }
     statusSaved = '';
+    noteFeedback = '';
+    noteError = '';
+    editingNoteId = null;
     if (scopeStore.authenticated) {
       void loadDashboard();
+      if (scopeStore.isTrainer && cli) {
+        void loadTrainerNotes(cli.user_id);
+      } else {
+        trainerNotes = [];
+      }
     }
   });
 </script>
@@ -342,13 +574,75 @@
             {@const draft = activeLogDrafts[w.workout_id]}
             <div class="session-row">
               <div>
-                <strong>{w.workout_title}</strong>
+                <div class="row">
+                  <strong>{w.workout_title}</strong>
+                  {#if w.added_by_role === 'client'}
+                    <span class="pill">Added by Client</span>
+                  {/if}
+                  {#if w.skipped}
+                    <span class="pill" style="border-color:var(--danger);color:var(--danger);">Skipped</span>
+                  {/if}
+                </div>
                 <div class="muted">
                   Target: {w.target_sets}×{w.target_reps} @ {w.target_weight} {w.unit || 'lb'}
                   {#if w.used_prior_numbers} · Prior numbers used{/if}
                 </div>
+                {#if w.skipped && w.skip_reason}
+                  <div class="err-text">Skip reason: {w.skip_reason}</div>
+                {/if}
               </div>
-              {#if draft}
+              <div class="row">
+                {#if w.skipped}
+                  <button
+                    type="button"
+                    class="mwap-btn"
+                    onclick={() => submitActiveSkip(w.workout_id, 'primary', false)}
+                  >
+                    Undo Skip
+                  </button>
+                {:else}
+                  <button
+                    type="button"
+                    class="mwap-btn"
+                    onclick={() => {
+                      activeSkipWorkoutId = w.workout_id;
+                      activeSkipReason = '';
+                    }}
+                  >
+                    Skip
+                  </button>
+                {/if}
+                {#if w.added_by_role === 'client'}
+                  <button
+                    type="button"
+                    class="mwap-btn"
+                    onclick={() => removeActiveExercise(w.workout_id, 'primary')}
+                  >
+                    Remove
+                  </button>
+                {/if}
+              </div>
+              {#if activeSkipWorkoutId === w.workout_id}
+                <form
+                  class="row"
+                  style="width:100%;"
+                  onsubmit={(e) => {
+                    e.preventDefault();
+                    void submitActiveSkip(w.workout_id, 'primary', true);
+                  }}
+                >
+                  <input
+                    class="mwap-input"
+                    style="flex:1;min-width:200px;"
+                    required
+                    placeholder="Reason for skipping (e.g., equipment busy, discomfort)…"
+                    bind:value={activeSkipReason}
+                  />
+                  <button type="submit" class="mwap-btn mwap-btn-primary">Confirm Skip</button>
+                  <button type="button" class="mwap-btn" onclick={() => (activeSkipWorkoutId = '')}>Cancel</button>
+                </form>
+              {/if}
+              {#if draft && !w.skipped}
                 <div class="row">
                   <label class="mini-field">
                     <span>Sets</span>
@@ -380,6 +674,24 @@
           {/each}
         </section>
       {/if}
+
+      <section class="mwap-card stack">
+        <h2 style="margin:0;">Add Extra Exercise</h2>
+        <form class="row" onsubmit={addActiveExercise}>
+          <input
+            class="mwap-input"
+            style="flex:1;min-width:200px;"
+            placeholder="Exercise name (e.g., Walking Lunges, Cable Row)…"
+            bind:value={activeAddTitle}
+            required
+          />
+          <select class="mwap-input" bind:value={activeAddBucket} aria-label="Exercise section">
+            <option value="optional">Bonus / Optional</option>
+            <option value="primary">Primary</option>
+          </select>
+          <button type="submit" class="mwap-btn mwap-btn-primary">+ Add Exercise</button>
+        </form>
+      </section>
 
       {#if activeSession.optional_workouts && activeSession.optional_workouts.length > 0}
         <section class="mwap-card stack">
@@ -524,6 +836,132 @@
             </div>
           {/if}
         </section>
+
+        <!-- Trainer-Only Client Notes (Strictly Hidden From Client) -->
+        <section class="mwap-card stack trainer-notes-card" aria-label="Trainer-only client notes">
+          <div class="row" style="justify-content:space-between;align-items:flex-start;">
+            <div>
+              <div class="row">
+                <h2 style="margin:0;">Trainer-Only Client Notes</h2>
+                <span class="pill pill-private">Trainer only — hidden from client</span>
+              </div>
+              <p class="muted" style="margin:0.2rem 0 0;">
+                Record personal context (plans, family details, pet names, travel reminders). Never shown to the client or AI auto-replies.
+              </p>
+            </div>
+          </div>
+
+          <form class="stack" onsubmit={addTrainerNote}>
+            <textarea
+              class="mwap-input note-textarea"
+              rows="3"
+              placeholder="Add a private note about {scopeStore.selectedClient.display_name} (e.g., family, pet names, upcoming trips, personal reminders)…"
+              bind:value={newNoteBody}
+              aria-label="New trainer-only client note"
+            ></textarea>
+            <div class="row" style="justify-content:space-between;">
+              <label class="row" style="gap:0.4rem;cursor:pointer;">
+                <input type="checkbox" bind:checked={newNotePinned} />
+                <span class="muted">Pin to top</span>
+              </label>
+              <div class="row">
+                {#if noteFeedback}
+                  <span class="muted" role="status" aria-live="polite">{noteFeedback}</span>
+                {/if}
+                {#if noteError}
+                  <span class="err-text" role="alert">{noteError}</span>
+                {/if}
+                <button
+                  type="submit"
+                  class="mwap-btn mwap-btn-primary"
+                  disabled={noteSaving || !newNoteBody.trim()}
+                >
+                  {noteSaving ? 'Saving…' : 'Add Note'}
+                </button>
+              </div>
+            </div>
+          </form>
+
+          {#if notesLoading}
+            <p class="muted" style="margin:0;">Loading notes…</p>
+          {:else if trainerNotes.length === 0}
+            <p class="muted" style="margin:0;">
+              No private notes recorded yet for {scopeStore.selectedClient.display_name}.
+            </p>
+          {:else}
+            <div class="stack" style="gap:0.6rem;">
+              {#each trainerNotes as note (note.id)}
+                <article class="note-item" class:note-pinned={note.pinned}>
+                  {#if editingNoteId === note.id}
+                    <div class="stack" style="gap:0.5rem;">
+                      <textarea
+                        class="mwap-input note-textarea"
+                        rows="3"
+                        bind:value={editingNoteBody}
+                        aria-label="Edit trainer-only client note"
+                      ></textarea>
+                      <div class="row" style="justify-content:space-between;">
+                        <label class="row" style="gap:0.4rem;cursor:pointer;">
+                          <input type="checkbox" bind:checked={editingNotePinned} />
+                          <span class="muted">Pin to top</span>
+                        </label>
+                        <div class="row">
+                          <button type="button" class="mwap-btn" onclick={cancelEditNote}>Cancel</button>
+                          <button
+                            type="button"
+                            class="mwap-btn mwap-btn-primary"
+                            disabled={noteSaving || !editingNoteBody.trim()}
+                            onclick={() => saveEditNote(note)}
+                          >
+                            Save Changes
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  {:else}
+                    <div class="row" style="justify-content:space-between;align-items:flex-start;">
+                      <div class="row" style="gap:0.45rem;">
+                        {#if note.pinned}
+                          <span class="pill pill-live">Pinned</span>
+                        {/if}
+                        <span class="muted">
+                          {note.author_name || 'Trainer'} · {formatNoteTimestamp(note.updated_at || note.created_at)}
+                        </span>
+                      </div>
+                      <div class="row" style="gap:0.35rem;">
+                        <button
+                          type="button"
+                          class="mwap-btn note-action-btn"
+                          disabled={noteSaving}
+                          onclick={() => togglePinNote(note)}
+                        >
+                          {note.pinned ? 'Unpin' : 'Pin'}
+                        </button>
+                        <button
+                          type="button"
+                          class="mwap-btn note-action-btn"
+                          disabled={noteSaving}
+                          onclick={() => startEditNote(note)}
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          class="mwap-btn note-action-btn note-del-btn"
+                          disabled={noteSaving}
+                          onclick={() => deleteTrainerNote(note)}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                    <p class="note-body">{note.body}</p>
+                  {/if}
+                </article>
+              {/each}
+            </div>
+          {/if}
+        </section>
       {:else if scopeStore.isTrainer}
         <!-- Trainer Aggregate / Group Dashboard Header -->
         <section class="mwap-card row" style="justify-content:space-between;">
@@ -600,7 +1038,12 @@
             {#each upcomingSessions as ses (ses.id)}
               <div class="session-row">
                 <div>
-                  <strong>{ses.workout_title}</strong>
+                  <div class="row">
+                    <strong>{ses.workout_title}</strong>
+                    {#if ses.in_person}
+                      <span class="pill pill-live">In-Person</span>
+                    {/if}
+                  </div>
                   <div class="muted">
                     {ses.scheduled_date}
                     {#if ses.start_time} · {ses.start_time}{/if}
@@ -615,6 +1058,14 @@
                   {/if}
                 </div>
                 <div class="row">
+                  {#if scopeStore.isTrainer && ses.status !== 'canceled'}
+                    <a
+                      href="/schedule?session_id={encodeURIComponent(ses.id)}&in_person=1"
+                      class="mwap-btn mwap-btn-primary"
+                    >
+                      In-Person
+                    </a>
+                  {/if}
                   <a href="/schedule?session_id={encodeURIComponent(ses.id)}" class="mwap-btn">Open</a>
                   <button
                     type="button"
@@ -764,5 +1215,47 @@
     cursor: pointer;
     margin-left: 0.25rem;
     font-weight: 700;
+  }
+  .trainer-notes-card {
+    border-style: dashed;
+    border-color: var(--accent);
+  }
+  .pill-private {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .note-textarea {
+    width: 100%;
+    resize: vertical;
+  }
+  .note-item {
+    padding: 0.75rem;
+    border-radius: var(--r-md);
+    background: var(--surface-2);
+    border: 1px solid var(--border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+  }
+  .note-item.note-pinned {
+    border-color: var(--accent);
+    background: var(--surface);
+  }
+  .note-body {
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .note-action-btn {
+    min-height: 30px;
+    padding: 0.2rem 0.55rem;
+    font-size: 0.8rem;
+  }
+  .note-del-btn {
+    color: var(--danger);
+  }
+  .err-text {
+    color: var(--danger);
+    font-size: 0.88rem;
   }
 </style>

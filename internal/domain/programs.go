@@ -241,7 +241,7 @@ func (s *Service) registerProgramRoutes(mux *http.ServeMux) {
 
 		prog := s.findClientActiveProgramLocked(clientID, strings.TrimSpace(req.ProgramID))
 		if prog == nil {
-			if trainerID == "" && me.Role == "trainer" {
+			if trainerID == "" && isCoachProfile(me) {
 				trainerID = me.UserID
 			}
 			prog = &Program{
@@ -319,7 +319,7 @@ func (s *Service) registerProgramRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/fitness/programs/plans", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
 		me := s.ensureProfile(u)
-		if me.Role != "trainer" {
+		if !isCoachProfile(me) {
 			http.Error(w, "only trainers can publish training plans", http.StatusForbidden)
 			return
 		}
@@ -513,7 +513,7 @@ func (s *Service) registerProgramRoutes(mux *http.ServeMux) {
 	mux.Handle("PUT /api/fitness/programs/{id}/schedule", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
 		me := s.ensureProfile(u)
-		if me.Role != "trainer" {
+		if !isCoachProfile(me) {
 			http.Error(w, "only trainers can update program schedules", http.StatusForbidden)
 			return
 		}

@@ -52,9 +52,9 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 			}
 		}
 		unlinkedCount := 0
-		if prof.Role == "trainer" {
+		if isCoachProfile(prof) {
 			for _, p := range s.profiles {
-				if p.Role == "client" && p.Unlinked {
+				if p.Role == RoleClient && p.Unlinked {
 					unlinkedCount++
 				}
 			}
@@ -70,6 +70,7 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 			"app":             "Fitness",
 			"slug":            "fitness",
 			"profile":         prof,
+			"capabilities":    capabilitiesForRole(prof.Role),
 			"workout_count":   workoutCount,
 			"program_count":   programCount,
 			"session_count":   sessionCount,
@@ -84,7 +85,7 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/fitness/clients", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
 		me := s.ensureProfileWithRequest(u, r)
-		if me.Role != "trainer" {
+		if !isCoachProfile(me) {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"my_clients":       []ClientRosterEntry{},
 				"unlinked_clients": []ClientRosterEntry{},
@@ -103,8 +104,11 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 		trainers := make([]*Profile, 0)
 
 		for _, p := range s.profiles {
-			if p.Role == "trainer" {
+			if isCoachProfile(p) {
 				trainers = append(trainers, cloneProfile(p))
+				continue
+			}
+			if p.Role != RoleClient {
 				continue
 			}
 			if p.Unlinked {
@@ -212,7 +216,7 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/fitness/clients/{id}/claim", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
 		me := s.ensureProfileWithRequest(u, r)
-		if me.Role != "trainer" {
+		if !isCoachProfile(me) {
 			http.Error(w, "only trainers can claim unlinked clients", http.StatusForbidden)
 			return
 		}
@@ -322,7 +326,7 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/fitness/groups", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
 		me := s.ensureProfileWithRequest(u, r)
-		if me.Role != "trainer" {
+		if !isCoachProfile(me) {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"manual_groups":   []ClientGroup{},
 				"auto_gym_groups": []ClientGroup{},
@@ -342,7 +346,7 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/fitness/groups", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
 		me := s.ensureProfileWithRequest(u, r)
-		if me.Role != "trainer" {
+		if !isCoachProfile(me) {
 			http.Error(w, "only trainers can create groups", http.StatusForbidden)
 			return
 		}
@@ -388,7 +392,7 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 	mux.Handle("PUT /api/fitness/groups/{id}", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
 		me := s.ensureProfileWithRequest(u, r)
-		if me.Role != "trainer" {
+		if !isCoachProfile(me) {
 			http.Error(w, "only trainers can update groups", http.StatusForbidden)
 			return
 		}
@@ -436,7 +440,7 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /api/fitness/groups/{id}", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
 		me := s.ensureProfileWithRequest(u, r)
-		if me.Role != "trainer" {
+		if !isCoachProfile(me) {
 			http.Error(w, "only trainers can delete groups", http.StatusForbidden)
 			return
 		}
@@ -458,8 +462,9 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 		u, _ := auth.UserFromContext(r.Context())
 		prof := s.ensureProfileWithRequest(u, r)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"account": prof,
-			"logins":  prof.LoginHistory,
+			"account":      prof,
+			"capabilities": capabilitiesForRole(prof.Role),
+			"logins":       prof.LoginHistory,
 		})
 	})))
 
@@ -584,8 +589,8 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 		items := make([]NotificationItem, 0)
 
 		// 1. Recent client messages across accessible coaching rooms.
-		if s.deps.Chat != nil {
-			rooms := s.deps.Chat.ListRoomsForUser(me.UserID, me.Role == "trainer")
+		if s.deps.Chat != nil && hasCapability(me, CapClientData) {
+			rooms := s.deps.Chat.ListRoomsForUser(me.UserID, isCoachProfile(me))
 			for _, rm := range rooms {
 				if rm.EntityType != "coaching" || !allowed[rm.EntityID] {
 					continue
@@ -593,7 +598,7 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 				msgs := s.deps.Chat.ListMessages(rm.ID, false)
 				for i := len(msgs) - 1; i >= 0; i-- {
 					m := msgs[i]
-					if me.Role == "trainer" && m.SenderRole == "client" {
+					if isCoachProfile(me) && m.SenderRole == "client" {
 						items = append(items, NotificationItem{
 							ID:         "msg-" + m.ID,
 							Kind:       "message",
@@ -649,8 +654,8 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 			})
 		}
 
-		// 3. Unlinked clients awaiting trainer claim (trainers only).
-		if me.Role == "trainer" {
+		// 3. Unlinked clients awaiting trainer claim (trainers/admins only).
+		if isCoachProfile(me) {
 			for _, p := range s.profiles {
 				if p.Role == "client" && p.Unlinked {
 					items = append(items, NotificationItem{
@@ -748,8 +753,16 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 			http.Error(w, "profile not found", http.StatusNotFound)
 			return
 		}
-		if req.Role != nil && (*req.Role == "trainer" || *req.Role == "client") {
-			p.Role = *req.Role
+		if req.Role != nil {
+			nextRole := strings.ToLower(strings.TrimSpace(*req.Role))
+			if nextRole == RoleAdmin && !isAdminProfile(me) && !isBootstrapAdminUser(u) {
+				s.mu.Unlock()
+				http.Error(w, "forbidden: cannot self-assign admin role", http.StatusForbidden)
+				return
+			}
+			if isValidRole(nextRole) {
+				p.Role = nextRole
+			}
 		}
 		if req.Address != nil {
 			p.Address = strings.TrimSpace(*req.Address)
@@ -820,7 +833,7 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 func (s *Service) handleCreateOrInviteClient(w http.ResponseWriter, r *http.Request) {
 	u, _ := auth.UserFromContext(r.Context())
 	me := s.ensureProfileWithRequest(u, r)
-	if me.Role != "trainer" {
+	if !isCoachProfile(me) {
 		http.Error(w, "only trainers can add or invite clients", http.StatusForbidden)
 		return
 	}

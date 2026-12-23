@@ -22,12 +22,14 @@
 
 | Route | Purpose |
 |---|---|
-| `/` | Dashboard, role switcher (`Trainer` / `Client`), upcoming sessions, live video call button |
-| `/workouts` | Workout Library + **Multi-Clip Video Studio** (record/import clips, stitch, trim, timed text overlays, voiceover, export) |
-| `/programs` | Multi-week training programs & client calendar scheduler |
-| `/equipment` | **Zero-Typing Client Equipment Profile** (upload gym photos/walkthrough video → Gemini multimodal parses equipment) |
-| `/chat` | Real-time Trainer↔Client Chat (with Telnyx SMS/Email/WhatsApp reply sync), **Trainer AI Copilot** (draft-and-approve + per-client auto-reply toggle), and **Form Check Uploads & AI Evaluation** |
-| `/reminders` | Recurring SMS, Email (All-in-One Telnyx), and PWA Push reminders for sessions, hydration, and nutrition |
+| `/` | Dashboard, selected client profile with **Trainer-only Client Notes**, upcoming sessions (with quick In-Person launch), active workout auto-launch, and live video call button |
+| `/messages` | Omnichannel Trainer↔Client messaging (In-App Chat, Telnyx SMS, Email), scheduled broadcasts, and AI coaching drafts |
+| `/program` | Reverse-chronological training program timeline, client goals, and recurring session rules |
+| `/schedule` | Monthly calendar & list schedule, **Trainer In-Person Training Mode** (on-the-fly add/remove & set logging), client flexible exercise add & skip-with-reason, GPS gym check-in, and AI self-scheduled workouts |
+| `/workouts` | Global/private Workout Library + **Multi-Clip Video Studio** (record/import clips, stitch, trim, timed text overlays, voiceover, export) |
+| `/equipment` | **Zero-Typing Client Equipment Profile** (upload gym photos/walkthrough video → Gemini multimodal parses equipment) & Global/Override Equipment Catalog |
+| `/account` | Personal profile, preferred gym, notification inbox, messaging opt-outs, security login history, and connected Gmail |
+| `/admin` | **Administrator Console** (admin-only nav item): view Trainer & Client directories, provision Trainer/Client/Support accounts, and manage trainer-client assignments |
 | `/settings` | Connected AI & MCP Clients, Personal Access Tokens (`fitness_pat_*`) |
 
 ---
@@ -59,8 +61,9 @@ FITNESS_APP_URL=https://fitness.example.com
 FITNESS_SESSION_SECRET=          # >= 32 random bytes
 HOMELAB_GOOGLE_CLIENT_ID=        # Google OIDC Client ID
 HOMELAB_GOOGLE_CLIENT_SECRET=    # Google OIDC Client Secret
-FITNESS_AUTH_ALLOWED_EMAILS=     # Comma-separated allowed user & trainer emails (e.g. user@example.com)
-FITNESS_AUTH_ADMIN_EMAILS=
+FITNESS_AUTH_ALLOWED_EMAILS=     # Comma-separated allowed user, trainer, and admin emails (e.g. user@example.com)
+FITNESS_AUTH_ADMIN_EMAILS=       # Comma-separated initial Administrator emails (grants Fitness admin role automatically on login)
+FITNESS_ADMIN_EMAILS=            # Optional additional comma-separated Fitness Administrator emails (same auto-promotion)
 FITNESS_DB_PASSWORD=             # fitness_owner (migrations & backups)
 FITNESS_DB_APP_PASSWORD=         # fitness_app (least-privilege runtime)
 FITNESS_CLOUDFLARE_TUNNEL_TOKEN=
