@@ -17,6 +17,7 @@
 
   const allNavItems: NavItem[] = [
     { href: '/', label: 'Dashboard', requiresCapability: 'client.data' },
+    { href: '/worklist', label: 'Work List', requiresCapability: 'trainer.tools' },
     { href: '/messages', label: 'Messages', requiresCapability: 'client.data' },
     { href: '/program', label: 'Program', requiresCapability: 'client.data' },
     { href: '/schedule', label: 'Schedule', requiresCapability: 'client.data' },

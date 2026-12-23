@@ -68,9 +68,17 @@ func (s *Service) registerProgramRoutes(mux *http.ServeMux) {
 		if req.Weeks <= 0 {
 			req.Weeks = 4
 		}
+		if req.ReviewIntervalDays <= 0 {
+			req.ReviewIntervalDays = defaultProgramReviewIntervalDays
+		}
 		req.Active = true
 		req.CreatedAt = now
 		req.UpdatedAt = now
+		revAt := now
+		req.LastReviewedAt = &revAt
+		if len(req.ScheduleWorkouts) == 0 && req.RecurrenceRule != nil && len(req.RecurrenceRule.Workouts) > 0 {
+			req.ScheduleWorkouts = append([]ProgramScheduledWorkout(nil), req.RecurrenceRule.Workouts...)
+		}
 		if req.RecurrenceRule != nil && len(req.RecurrenceRule.DaysOfWeek) > 0 {
 			normRule, resolvedWeeks, err := normalizeRecurrenceRule(req.RecurrenceRule, req.Weeks, req.RecurrenceRule.Months, now)
 			if err != nil {
@@ -82,6 +90,10 @@ func (s *Service) registerProgramRoutes(mux *http.ServeMux) {
 		}
 
 		s.mu.Lock()
+		req.ScheduleWorkouts = s.normalizeProgramWorkoutsLocked(req.ScheduleWorkouts)
+		if req.RecurrenceRule != nil {
+			req.RecurrenceRule.Workouts = append([]ProgramScheduledWorkout(nil), req.ScheduleWorkouts...)
+		}
 		s.programs[req.ID] = cloneProgram(&req)
 		if req.RecurrenceRule != nil && len(req.RecurrenceRule.DaysOfWeek) > 0 {
 			s.applyRecurrenceScheduleLocked(s.programs[req.ID], req.RecurrenceRule, "", now)
@@ -89,6 +101,124 @@ func (s *Service) registerProgramRoutes(mux *http.ServeMux) {
 		saved := cloneProgram(s.programs[req.ID])
 		s.mu.Unlock()
 		writeJSON(w, http.StatusCreated, saved)
+	})))
+
+	// PATCH /api/fitness/programs/{id} — Trainer edits program title/statement/active status/review interval.
+	mux.Handle("PATCH /api/fitness/programs/{id}", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, _ := auth.UserFromContext(r.Context())
+		me := s.ensureProfile(u)
+		if !isCoachProfile(me) {
+			http.Error(w, "only trainers can update programs", http.StatusForbidden)
+			return
+		}
+		progID := strings.TrimSpace(r.PathValue("id"))
+		var req struct {
+			Name               *string                    `json:"name"`
+			Statement          *string                    `json:"statement"`
+			Active             *bool                      `json:"active"`
+			ReviewIntervalDays *int                       `json:"review_interval_days"`
+			ScheduleWorkouts   *[]ProgramScheduledWorkout `json:"schedule_workouts"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+
+		s.mu.RLock()
+		existing, ok := s.programs[progID]
+		if !ok {
+			s.mu.RUnlock()
+			http.Error(w, "program not found", http.StatusNotFound)
+			return
+		}
+		clientID := existing.ClientID
+		s.mu.RUnlock()
+
+		if !s.canAccessClient(me, clientID) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+
+		s.mu.Lock()
+		prog, ok := s.programs[progID]
+		if !ok {
+			s.mu.Unlock()
+			http.Error(w, "program not found", http.StatusNotFound)
+			return
+		}
+		if req.Name != nil && strings.TrimSpace(*req.Name) != "" {
+			prog.Name = strings.TrimSpace(*req.Name)
+		}
+		if req.Statement != nil {
+			prog.Statement = strings.TrimSpace(*req.Statement)
+		}
+		if req.Active != nil {
+			prog.Active = *req.Active
+		}
+		if req.ReviewIntervalDays != nil && *req.ReviewIntervalDays > 0 {
+			prog.ReviewIntervalDays = *req.ReviewIntervalDays
+		}
+		if req.ScheduleWorkouts != nil {
+			prog.ScheduleWorkouts = s.normalizeProgramWorkoutsLocked(*req.ScheduleWorkouts)
+			if prog.RecurrenceRule != nil {
+				prog.RecurrenceRule.Workouts = append([]ProgramScheduledWorkout(nil), prog.ScheduleWorkouts...)
+			}
+		}
+		prog.UpdatedAt = time.Now().UTC()
+		snap := cloneProgram(prog)
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, snap)
+	})))
+
+	// POST /api/fitness/programs/{id}/review — Trainer marks a program reviewed (resets 3-month review timer).
+	mux.Handle("POST /api/fitness/programs/{id}/review", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, _ := auth.UserFromContext(r.Context())
+		me := s.ensureProfile(u)
+		if !isCoachProfile(me) {
+			http.Error(w, "only trainers can review programs", http.StatusForbidden)
+			return
+		}
+		progID := strings.TrimSpace(r.PathValue("id"))
+		var req struct {
+			ReviewIntervalDays *int `json:"review_interval_days"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+
+		s.mu.RLock()
+		existing, ok := s.programs[progID]
+		if !ok {
+			s.mu.RUnlock()
+			http.Error(w, "program not found", http.StatusNotFound)
+			return
+		}
+		clientID := existing.ClientID
+		s.mu.RUnlock()
+
+		if !s.canAccessClient(me, clientID) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+
+		s.mu.Lock()
+		prog, ok := s.programs[progID]
+		if !ok {
+			s.mu.Unlock()
+			http.Error(w, "program not found", http.StatusNotFound)
+			return
+		}
+		now := time.Now().UTC()
+		t := now
+		prog.LastReviewedAt = &t
+		prog.NeedsPlanUpdate = false
+		if req.ReviewIntervalDays != nil && *req.ReviewIntervalDays > 0 {
+			prog.ReviewIntervalDays = *req.ReviewIntervalDays
+		} else if prog.ReviewIntervalDays <= 0 {
+			prog.ReviewIntervalDays = defaultProgramReviewIntervalDays
+		}
+		prog.UpdatedAt = now
+		snap := cloneProgram(prog)
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{"program": snap})
 	})))
 
 	// GET /api/fitness/programs/thread — reverse-chronological thread of client_goal and trainer_plan
@@ -325,17 +455,20 @@ func (s *Service) registerProgramRoutes(mux *http.ServeMux) {
 		}
 
 		var req struct {
-			ProgramID      string          `json:"program_id"`
-			ClientID       string          `json:"client_id"`
-			Name           string          `json:"name"`
-			Title          string          `json:"title"`
-			Goal           string          `json:"goal"`
-			Statement      string          `json:"statement"`
-			Body           string          `json:"body"`
-			Weeks          int             `json:"weeks"`
-			Months         int             `json:"months"`
-			RecurrenceRule *RecurrenceRule `json:"recurrence_rule"`
-			WorkoutTitle   string          `json:"workout_title"`
+			ProgramID          string                    `json:"program_id"`
+			ClientID           string                    `json:"client_id"`
+			Name               string                    `json:"name"`
+			Title              string                    `json:"title"`
+			Goal               string                    `json:"goal"`
+			Statement          string                    `json:"statement"`
+			Body               string                    `json:"body"`
+			Weeks              int                       `json:"weeks"`
+			Months             int                       `json:"months"`
+			RecurrenceRule     *RecurrenceRule           `json:"recurrence_rule"`
+			ScheduleWorkouts   []ProgramScheduledWorkout `json:"schedule_workouts"`
+			ReviewIntervalDays int                       `json:"review_interval_days"`
+			CreateNew          bool                      `json:"create_new"`
+			WorkoutTitle       string                    `json:"workout_title"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
@@ -402,7 +535,24 @@ func (s *Service) registerProgramRoutes(mux *http.ServeMux) {
 		s.mu.Lock()
 		now := s.nextProgramEntryTimeLocked(clientID)
 
-		prog := s.findClientActiveProgramLocked(clientID, progID)
+		rawWorkouts := req.ScheduleWorkouts
+		if len(rawWorkouts) == 0 && req.RecurrenceRule != nil && len(req.RecurrenceRule.Workouts) > 0 {
+			rawWorkouts = req.RecurrenceRule.Workouts
+		}
+		normWorkouts := s.normalizeProgramWorkoutsLocked(rawWorkouts)
+		if normRule != nil && len(normWorkouts) > 0 {
+			normRule.Workouts = append([]ProgramScheduledWorkout(nil), normWorkouts...)
+		}
+
+		var prog *Program
+		if !req.CreateNew {
+			prog = s.findClientActiveProgramLocked(clientID, progID)
+		}
+		revAt := now
+		revInterval := req.ReviewIntervalDays
+		if revInterval <= 0 {
+			revInterval = defaultProgramReviewIntervalDays
+		}
 		if prog == nil {
 			progName := strings.TrimSpace(req.Name)
 			if progName == "" {
@@ -418,18 +568,21 @@ func (s *Service) registerProgramRoutes(mux *http.ServeMux) {
 				}
 			}
 			prog = &Program{
-				ID:              "prg-" + newID()[:12],
-				TrainerID:       me.UserID,
-				ClientID:        clientID,
-				Name:            progName,
-				Goal:            goalText,
-				Statement:       statement,
-				Weeks:           resolvedWeeks,
-				RecurrenceRule:  cloneRecurrenceRule(normRule),
-				NeedsPlanUpdate: false,
-				Active:          true,
-				CreatedAt:       now,
-				UpdatedAt:       now,
+				ID:                 "prg-" + newID()[:12],
+				TrainerID:          me.UserID,
+				ClientID:           clientID,
+				Name:               progName,
+				Goal:               goalText,
+				Statement:          statement,
+				Weeks:              resolvedWeeks,
+				RecurrenceRule:     cloneRecurrenceRule(normRule),
+				ScheduleWorkouts:   normWorkouts,
+				NeedsPlanUpdate:    false,
+				ReviewIntervalDays: revInterval,
+				LastReviewedAt:     &revAt,
+				Active:             true,
+				CreatedAt:          now,
+				UpdatedAt:          now,
 			}
 			s.programs[prog.ID] = prog
 		} else {
@@ -447,6 +600,15 @@ func (s *Service) registerProgramRoutes(mux *http.ServeMux) {
 			if normRule != nil {
 				prog.RecurrenceRule = cloneRecurrenceRule(normRule)
 			}
+			if len(normWorkouts) > 0 {
+				prog.ScheduleWorkouts = normWorkouts
+			}
+			if req.ReviewIntervalDays > 0 {
+				prog.ReviewIntervalDays = req.ReviewIntervalDays
+			} else if prog.ReviewIntervalDays <= 0 {
+				prog.ReviewIntervalDays = defaultProgramReviewIntervalDays
+			}
+			prog.LastReviewedAt = &revAt
 			prog.NeedsPlanUpdate = false
 			prog.Active = true
 			prog.UpdatedAt = now
@@ -714,6 +876,66 @@ func (s *Service) applyRecurrenceScheduleLocked(prog *Program, rule *RecurrenceR
 		defaultTitle = prog.Name + " Session"
 	}
 
+	templates := prog.ScheduleWorkouts
+	if len(templates) == 0 && len(rule.Workouts) > 0 {
+		templates = rule.Workouts
+	}
+	baseStartDate, _ := time.Parse("2006-01-02", rule.StartDate)
+	if baseStartDate.IsZero() && len(targetDates) > 0 {
+		baseStartDate, _ = time.Parse("2006-01-02", targetDates[0])
+	}
+	occCounts := make(map[string]int)
+
+	buildWorkoutsForDate := func(dateStr string) []SessionWorkoutItem {
+		if len(templates) == 0 {
+			return nil
+		}
+		dt, err := time.Parse("2006-01-02", dateStr)
+		if err != nil {
+			return nil
+		}
+		daysDelta := int(dt.Sub(baseStartDate).Hours() / 24)
+		if daysDelta < 0 {
+			daysDelta = 0
+		}
+		weekNum := (daysDelta / 7) + 1
+		dayName := weekdayShort(dt.Weekday())
+		items := make([]SessionWorkoutItem, 0)
+		for _, tw := range templates {
+			startWk := max(1, tw.StartWeek)
+			repeatEvery := max(1, tw.RepeatEveryWeeks)
+			if weekNum < startWk || (weekNum-startWk)%repeatEvery != 0 {
+				continue
+			}
+			if tw.SlotDay != "" && !strings.EqualFold(tw.SlotDay, dayName) {
+				continue
+			}
+			occCounts[tw.WorkoutID]++
+			occ := occCounts[tw.WorkoutID]
+			weight := tw.DefaultWeight
+			if tw.IncreaseEveryN > 0 && tw.IncreaseAmount != 0 {
+				stepUps := (occ - 1) / tw.IncreaseEveryN
+				weight += float64(stepUps) * tw.IncreaseAmount
+			}
+			t := now
+			items = append(items, SessionWorkoutItem{
+				WorkoutID:         tw.WorkoutID,
+				WorkoutTitle:      tw.WorkoutTitle,
+				TargetSets:        max(1, tw.DefaultSets),
+				TargetReps:        max(1, tw.DefaultReps),
+				TargetWeight:      weight,
+				Unit:              firstNonEmpty(tw.Unit, "lb"),
+				AddedByRole:       "trainer",
+				AddedByUserID:     prog.TrainerID,
+				AddedAt:           &t,
+				ProgressionEveryN: tw.IncreaseEveryN,
+				ProgressionAmount: tw.IncreaseAmount,
+				OccurrenceIndex:   occ,
+			})
+		}
+		return items
+	}
+
 	// 1. Non-destructively map existing future sessions onto the new target dates/times.
 	overlap := min(len(futureMutable), len(targetDates))
 	for i := 0; i < overlap; i++ {
@@ -723,22 +945,41 @@ func (s *Service) applyRecurrenceScheduleLocked(prog *Program, rule *RecurrenceR
 		if rule.DurationMinutes > 0 {
 			ses.DurationMinutes = rule.DurationMinutes
 		}
+		// Only prepopulate workouts on empty slots so existing trainer customizations stay untouched.
+		if len(ses.PrimaryWorkouts) == 0 && len(templates) > 0 {
+			ses.PrimaryWorkouts = buildWorkoutsForDate(targetDates[i])
+			if len(ses.PrimaryWorkouts) > 0 {
+				ses.WorkoutID = ses.PrimaryWorkouts[0].WorkoutID
+			}
+		}
 		ses.UpdatedAt = now
 		updated++
 	}
 
 	// 2. Create additional future sessions if the new schedule has more occurrences.
 	for i := overlap; i < len(targetDates); i++ {
+		prim := buildWorkoutsForDate(targetDates[i])
+		sesTitle := defaultTitle
+		firstWktID := ""
+		setsReps := ""
+		if len(prim) > 0 {
+			firstWktID = prim[0].WorkoutID
+			setsReps = fmt.Sprintf("%dx%d", prim[0].TargetSets, prim[0].TargetReps)
+		}
 		ses := &ScheduledSession{
 			ID:              "ses-" + newID()[:12],
 			ProgramID:       prog.ID,
 			ClientID:        prog.ClientID,
 			TrainerID:       prog.TrainerID,
-			WorkoutTitle:    defaultTitle,
+			WorkoutID:       firstWktID,
+			WorkoutTitle:    sesTitle,
 			ScheduledDate:   targetDates[i],
 			StartTime:       rule.StartTime,
 			DurationMinutes: rule.DurationMinutes,
 			Status:          "scheduled",
+			TrainingMode:    "independent",
+			PrimaryWorkouts: prim,
+			SetsReps:        setsReps,
 			CreatedAt:       now,
 			UpdatedAt:       now,
 		}
@@ -862,7 +1103,69 @@ func normalizeRecurrenceRule(in *RecurrenceRule, weeks, months int, now time.Tim
 		StartDate:       startDate.Format("2006-01-02"),
 		EndDate:         endDate.Format("2006-01-02"),
 		Months:          months,
+		Workouts:        append([]ProgramScheduledWorkout(nil), in.Workouts...),
 	}, resolvedWeeks, nil
+}
+
+func (s *Service) normalizeProgramWorkoutsLocked(raw []ProgramScheduledWorkout) []ProgramScheduledWorkout {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]ProgramScheduledWorkout, 0, len(raw))
+	for _, w := range raw {
+		w.WorkoutID = strings.TrimSpace(w.WorkoutID)
+		w.WorkoutTitle = strings.TrimSpace(w.WorkoutTitle)
+		if w.WorkoutID == "" && w.WorkoutTitle == "" {
+			continue
+		}
+		if w.WorkoutID == "" {
+			w.WorkoutID = "custom-" + newID()[:10]
+		}
+		if wkt, ok := s.workouts[w.WorkoutID]; ok {
+			if w.WorkoutTitle == "" {
+				w.WorkoutTitle = wkt.Title
+			}
+			if w.DefaultSets <= 0 {
+				w.DefaultSets = wkt.DefaultSets
+			}
+			if w.DefaultReps <= 0 {
+				w.DefaultReps = wkt.DefaultReps
+			}
+			if w.DefaultWeight == 0 && wkt.DefaultWeight > 0 {
+				w.DefaultWeight = wkt.DefaultWeight
+			}
+			if w.Unit == "" {
+				w.Unit = wkt.WeightUnit
+			}
+		}
+		if w.WorkoutTitle == "" {
+			w.WorkoutTitle = w.WorkoutID
+		}
+		if w.StartWeek <= 0 {
+			w.StartWeek = 1
+		}
+		if w.RepeatEveryWeeks <= 0 {
+			w.RepeatEveryWeeks = 1
+		}
+		if w.DefaultSets <= 0 {
+			w.DefaultSets = 3
+		}
+		if w.DefaultReps <= 0 {
+			w.DefaultReps = 10
+		}
+		if w.Unit == "" {
+			w.Unit = "lb"
+		}
+		if w.SlotDay != "" {
+			if wd, ok := parseWeekday(w.SlotDay); ok {
+				w.SlotDay = weekdayShort(wd)
+			} else {
+				w.SlotDay = ""
+			}
+		}
+		out = append(out, w)
+	}
+	return out
 }
 
 func generateFutureDates(rule *RecurrenceRule, todayStr string) []string {
@@ -977,6 +1280,7 @@ func cloneRecurrenceRule(r *RecurrenceRule) *RecurrenceRule {
 	}
 	cp := *r
 	cp.DaysOfWeek = append([]string(nil), r.DaysOfWeek...)
+	cp.Workouts = append([]ProgramScheduledWorkout(nil), r.Workouts...)
 	return &cp
 }
 
@@ -986,6 +1290,11 @@ func cloneProgram(p *Program) *Program {
 	}
 	cp := *p
 	cp.RecurrenceRule = cloneRecurrenceRule(p.RecurrenceRule)
+	cp.ScheduleWorkouts = append([]ProgramScheduledWorkout(nil), p.ScheduleWorkouts...)
+	if p.LastReviewedAt != nil {
+		t := *p.LastReviewedAt
+		cp.LastReviewedAt = &t
+	}
 	return &cp
 }
 
@@ -1002,31 +1311,7 @@ func cloneScheduledSession(ses *ScheduledSession) *ScheduledSession {
 	if ses == nil {
 		return nil
 	}
-	cp := *ses
-	cp.PrimaryWorkouts = append([]SessionWorkoutItem(nil), ses.PrimaryWorkouts...)
-	cp.OptionalWorkouts = append([]SessionWorkoutItem(nil), ses.OptionalWorkouts...)
-	cp.FormCheckMediaIDs = append([]string(nil), ses.FormCheckMediaIDs...)
-	if ses.CompletedAt != nil {
-		t := *ses.CompletedAt
-		cp.CompletedAt = &t
-	}
-	if ses.CheckedInAt != nil {
-		t := *ses.CheckedInAt
-		cp.CheckedInAt = &t
-	}
-	if ses.CheckInLat != nil {
-		v := *ses.CheckInLat
-		cp.CheckInLat = &v
-	}
-	if ses.CheckInLng != nil {
-		v := *ses.CheckInLng
-		cp.CheckInLng = &v
-	}
-	if ses.CheckInDistanceM != nil {
-		v := *ses.CheckInDistanceM
-		cp.CheckInDistanceM = &v
-	}
-	return &cp
+	return cloneSession(ses)
 }
 
 func programSnippet(s string, maxLen int) string {

@@ -23,6 +23,7 @@
 | Route | Purpose |
 |---|---|
 | `/` | Dashboard, selected client profile with **Trainer-only Client Notes**, upcoming sessions (with quick In-Person launch), active workout auto-launch, and live video call button |
+| `/worklist` | **Trainer Work List** (trainer/admin-only): next 7–14 day queue of upcoming workouts to review before completion, unanswered Email/SMS/Chat messages, 90-day program reviews due, and pending form checks / equipment scans |
 | `/messages` | Omnichannel Trainer↔Client messaging (In-App Chat, Telnyx SMS, Email), scheduled broadcasts, and AI coaching drafts |
 | `/program` | Reverse-chronological training program timeline, client goals, and recurring session rules |
 | `/schedule` | Monthly calendar & list schedule, **Trainer In-Person Training Mode** (on-the-fly add/remove & set logging), client flexible exercise add & skip-with-reason, GPS gym check-in, and AI self-scheduled workouts |

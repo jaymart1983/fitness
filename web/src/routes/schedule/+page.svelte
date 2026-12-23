@@ -34,6 +34,9 @@
     conducted_by_trainer_id?: string;
     conducted_by_trainer_name?: string;
     in_person_started_at?: string;
+    trainer_reviewed?: boolean;
+    trainer_reviewed_at?: string;
+    trainer_reviewed_by_name?: string;
     is_self_scheduled: boolean;
     ai_generated: boolean;
     focus_text?: string;
@@ -581,6 +584,47 @@
       await loadSchedule();
     } catch (err) {
       errorBanner = err instanceof Error ? err.message : 'Failed to update session status';
+    }
+  }
+
+  async function toggleSessionReviewed(ses: ScheduledSession) {
+    errorBanner = '';
+    try {
+      await apiFetch(`/api/fitness/schedule/${encodeURIComponent(ses.id)}/review`, {
+        method: 'POST',
+        body: JSON.stringify({ reviewed: !ses.trainer_reviewed })
+      });
+      statusBanner = ses.trainer_reviewed ? 'Review flag cleared.' : 'Marked reviewed.';
+      await loadSchedule();
+    } catch (err) {
+      errorBanner = err instanceof Error ? err.message : 'Failed to update review status';
+    }
+  }
+
+  async function quickCompleteExercise(ses: ScheduledSession, item: SessionWorkoutItem, isOptional: boolean) {
+    errorBanner = '';
+    try {
+      await apiFetch(`/api/fitness/schedule/${encodeURIComponent(ses.id)}/logs`, {
+        method: 'POST',
+        body: JSON.stringify({
+          workout_id: item.workout_id,
+          workout_title: item.workout_title,
+          is_optional: isOptional,
+          target_sets: item.target_sets,
+          target_reps: item.target_reps,
+          target_weight: item.target_weight,
+          recorded_sets: item.target_sets,
+          recorded_reps: item.target_reps,
+          recorded_weight: item.target_weight,
+          unit: item.unit || 'lb',
+          used_prior_numbers: item.used_prior_numbers,
+          completed: true
+        })
+      });
+      statusBanner = `Completed ${item.workout_title}.`;
+      await loadSchedule();
+    } catch (err) {
+      errorBanner = err instanceof Error ? err.message : 'Failed to complete workout';
     }
   }
 
@@ -1432,6 +1476,11 @@
                     In-Person{ses.conducted_by_trainer_name ? ` · ${ses.conducted_by_trainer_name}` : ''}
                   </span>
                 {/if}
+                {#if ses.trainer_reviewed}
+                  <span class="pill pill-ok">
+                    ✓ Reviewed{ses.trainer_reviewed_by_name ? ` by ${ses.trainer_reviewed_by_name}` : ''}
+                  </span>
+                {/if}
                 {#if ses.ai_generated}
                   <span class="pill pill-prior">AI Plan</span>
                 {:else if ses.is_self_scheduled}
@@ -1474,6 +1523,11 @@
                   <button type="button" class="mwap-btn" onclick={() => deleteSession(ses)}>Delete</button>
                 {/if}
               {:else}
+                {#if ses.status !== 'canceled' && !ses.completed}
+                  <button type="button" class="mwap-btn" onclick={() => toggleSessionReviewed(ses)}>
+                    {ses.trainer_reviewed ? '✓ Reviewed' : 'Mark Reviewed'}
+                  </button>
+                {/if}
                 {#if ses.status !== 'canceled'}
                   <button
                     type="button"
@@ -1641,6 +1695,15 @@
                     {#if ses.status !== 'canceled'}
                       <div class="row">
                         {#if !scopeStore.isTrainer}
+                          {#if !w.skipped}
+                            <button
+                              type="button"
+                              class="mwap-btn mwap-btn-primary"
+                              onclick={() => quickCompleteExercise(ses, w, false)}
+                            >
+                              Complete
+                            </button>
+                          {/if}
                           {#if w.skipped}
                             <button
                               type="button"
@@ -1756,6 +1819,15 @@
                     {#if ses.status !== 'canceled'}
                       <div class="row">
                         {#if !scopeStore.isTrainer}
+                          {#if !w.skipped}
+                            <button
+                              type="button"
+                              class="mwap-btn mwap-btn-primary"
+                              onclick={() => quickCompleteExercise(ses, w, false)}
+                            >
+                              Complete
+                            </button>
+                          {/if}
                           {#if w.skipped}
                             <button
                               type="button"

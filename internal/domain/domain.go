@@ -109,6 +109,7 @@ func Register(mux *http.ServeMux, deps Dependencies) *Service {
 	svc.registerWorkoutRoutes(mux)
 	svc.registerProgramRoutes(mux)
 	svc.registerScheduleRoutes(mux)
+	svc.registerWorkListRoutes(mux)
 	svc.registerEquipmentRoutes(mux)
 	svc.registerMessageRoutes(mux)
 	svc.registerMCPTools()

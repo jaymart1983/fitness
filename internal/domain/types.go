@@ -204,30 +204,51 @@ type ScheduledMessage struct {
 
 // ---------- Issue #4: Reverse-Chronological Program & Recurrence Rules ----------
 
+// ProgramScheduledWorkout defines a prepopulated workout inside a Program's recurring schedule,
+// supporting multi-week rotation (e.g. 4 workouts/week repeating every 4 weeks) and automatic
+// weight progression (e.g. +5 lb every 4 repeated occurrences).
+type ProgramScheduledWorkout struct {
+	WorkoutID        string  `json:"workout_id"`
+	WorkoutTitle     string  `json:"workout_title"`
+	SlotDay          string  `json:"slot_day,omitempty"`           // Optional weekday e.g. "Mon"; empty = all scheduled days
+	StartWeek        int     `json:"start_week,omitempty"`         // 1-indexed starting week in rotation (default 1)
+	RepeatEveryWeeks int     `json:"repeat_every_weeks,omitempty"` // 1 = weekly, 4 = every 4 weeks
+	DefaultSets      int     `json:"default_sets"`
+	DefaultReps      int     `json:"default_reps"`
+	DefaultWeight    float64 `json:"default_weight"`
+	Unit             string  `json:"unit,omitempty"`             // "lb" | "kg"
+	IncreaseEveryN   int     `json:"increase_every_n,omitempty"` // Increase weight after every N repeated occurrences (0 = none)
+	IncreaseAmount   float64 `json:"increase_amount,omitempty"`  // Weight increment per step-up (e.g. 5 lb)
+}
+
 // RecurrenceRule defines recurring workout session generation rules on a Program.
 type RecurrenceRule struct {
-	DaysOfWeek      []string `json:"days_of_week,omitempty"` // ["Mon","Thu"]
-	StartTime       string   `json:"start_time,omitempty"`   // "09:00"
-	DurationMinutes int      `json:"duration_minutes,omitempty"`
-	StartDate       string   `json:"start_date,omitempty"` // YYYY-MM-DD
-	EndDate         string   `json:"end_date,omitempty"`   // YYYY-MM-DD
-	Months          int      `json:"months,omitempty"`
+	DaysOfWeek      []string                  `json:"days_of_week,omitempty"` // ["Mon","Thu"]
+	StartTime       string                    `json:"start_time,omitempty"`   // "09:00"
+	DurationMinutes int                       `json:"duration_minutes,omitempty"`
+	StartDate       string                    `json:"start_date,omitempty"` // YYYY-MM-DD
+	EndDate         string                    `json:"end_date,omitempty"`   // YYYY-MM-DD
+	Months          int                       `json:"months,omitempty"`
+	Workouts        []ProgramScheduledWorkout `json:"workouts,omitempty"`
 }
 
 // Program represents a multi-week training plan assigned to a client.
 type Program struct {
-	ID              string          `json:"id"`
-	TrainerID       string          `json:"trainer_id"`
-	ClientID        string          `json:"client_id"`
-	Name            string          `json:"name"`
-	Goal            string          `json:"goal"`
-	Statement       string          `json:"statement,omitempty"`
-	Weeks           int             `json:"weeks"`
-	RecurrenceRule  *RecurrenceRule `json:"recurrence_rule,omitempty"`
-	NeedsPlanUpdate bool            `json:"needs_plan_update"`
-	Active          bool            `json:"active"`
-	CreatedAt       time.Time       `json:"created_at"`
-	UpdatedAt       time.Time       `json:"updated_at,omitempty"`
+	ID                 string                    `json:"id"`
+	TrainerID          string                    `json:"trainer_id"`
+	ClientID           string                    `json:"client_id"`
+	Name               string                    `json:"name"`
+	Goal               string                    `json:"goal"`
+	Statement          string                    `json:"statement,omitempty"`
+	Weeks              int                       `json:"weeks"`
+	RecurrenceRule     *RecurrenceRule           `json:"recurrence_rule,omitempty"`
+	ScheduleWorkouts   []ProgramScheduledWorkout `json:"schedule_workouts,omitempty"`
+	NeedsPlanUpdate    bool                      `json:"needs_plan_update"`
+	ReviewIntervalDays int                       `json:"review_interval_days,omitempty"`
+	LastReviewedAt     *time.Time                `json:"last_reviewed_at,omitempty"`
+	Active             bool                      `json:"active"`
+	CreatedAt          time.Time                 `json:"created_at"`
+	UpdatedAt          time.Time                 `json:"updated_at,omitempty"`
 }
 
 // ProgramEntry is an immutable reverse-chronological entry (client_goal or trainer_plan).
@@ -249,21 +270,24 @@ type ProgramEntry struct {
 
 // SessionWorkoutItem represents a primary or optional workout attached to a ScheduledSession.
 type SessionWorkoutItem struct {
-	WorkoutID        string     `json:"workout_id"`
-	WorkoutTitle     string     `json:"workout_title"`
-	TargetSets       int        `json:"target_sets"`
-	TargetReps       int        `json:"target_reps"`
-	TargetWeight     float64    `json:"target_weight"`
-	Unit             string     `json:"unit,omitempty"` // "lb" | "kg"
-	UsedPriorNumbers bool       `json:"used_prior_numbers"`
-	Notes            string     `json:"notes,omitempty"`
-	AddedByRole      string     `json:"added_by_role,omitempty"` // "trainer" | "client"
-	AddedByUserID    string     `json:"added_by_user_id,omitempty"`
-	AddedAt          *time.Time `json:"added_at,omitempty"`
-	Skipped          bool       `json:"skipped,omitempty"`
-	SkipReason       string     `json:"skip_reason,omitempty"`
-	SkippedAt        *time.Time `json:"skipped_at,omitempty"`
-	SkippedByUserID  string     `json:"skipped_by_user_id,omitempty"`
+	WorkoutID         string     `json:"workout_id"`
+	WorkoutTitle      string     `json:"workout_title"`
+	TargetSets        int        `json:"target_sets"`
+	TargetReps        int        `json:"target_reps"`
+	TargetWeight      float64    `json:"target_weight"`
+	Unit              string     `json:"unit,omitempty"` // "lb" | "kg"
+	UsedPriorNumbers  bool       `json:"used_prior_numbers"`
+	Notes             string     `json:"notes,omitempty"`
+	AddedByRole       string     `json:"added_by_role,omitempty"` // "trainer" | "client"
+	AddedByUserID     string     `json:"added_by_user_id,omitempty"`
+	AddedAt           *time.Time `json:"added_at,omitempty"`
+	Skipped           bool       `json:"skipped,omitempty"`
+	SkipReason        string     `json:"skip_reason,omitempty"`
+	SkippedAt         *time.Time `json:"skipped_at,omitempty"`
+	SkippedByUserID   string     `json:"skipped_by_user_id,omitempty"`
+	ProgressionEveryN int        `json:"progression_every_n,omitempty"`
+	ProgressionAmount float64    `json:"progression_amount,omitempty"`
+	OccurrenceIndex   int        `json:"occurrence_index,omitempty"`
 }
 
 // ScheduledSession represents a workout session on a client's calendar.
@@ -283,6 +307,10 @@ type ScheduledSession struct {
 	ConductedByTrainerID   string               `json:"conducted_by_trainer_id,omitempty"`
 	ConductedByTrainerName string               `json:"conducted_by_trainer_name,omitempty"`
 	InPersonStartedAt      *time.Time           `json:"in_person_started_at,omitempty"`
+	TrainerReviewed        bool                 `json:"trainer_reviewed"`
+	TrainerReviewedAt      *time.Time           `json:"trainer_reviewed_at,omitempty"`
+	TrainerReviewedByID    string               `json:"trainer_reviewed_by_id,omitempty"`
+	TrainerReviewedByName  string               `json:"trainer_reviewed_by_name,omitempty"`
 	IsSelfScheduled        bool                 `json:"is_self_scheduled"`
 	AIGenerated            bool                 `json:"ai_generated"`
 	FocusText              string               `json:"focus_text,omitempty"`

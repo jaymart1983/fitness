@@ -36,6 +36,8 @@
     training_mode?: string;
     in_person?: boolean;
     conducted_by_trainer_name?: string;
+    trainer_reviewed?: boolean;
+    trainer_reviewed_by_name?: string;
     is_self_scheduled?: boolean;
     focus_text?: string;
     focus_video_asset_id?: string;
@@ -506,7 +508,14 @@
       <section class="mwap-card active-hero stack">
         <div class="row" style="justify-content:space-between;align-items:flex-start;">
           <div>
-            <span class="pill pill-live">Active Workout Window</span>
+            <div class="row">
+              <span class="pill pill-live">Active Workout Window</span>
+              {#if activeSession.trainer_reviewed}
+                <span class="pill pill-live">
+                  ✓ Reviewed{activeSession.trainer_reviewed_by_name ? ` by ${activeSession.trainer_reviewed_by_name}` : ''}
+                </span>
+              {/if}
+            </div>
             <h1 style="margin:0.35rem 0 0;">{activeSession.workout_title}</h1>
             <p class="muted" style="margin:0.2rem 0 0;">
               {activeSession.scheduled_date}

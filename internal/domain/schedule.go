@@ -75,6 +75,9 @@ func (s *Service) registerScheduleRoutes(mux *http.ServeMux) {
 
 	// POST /api/fitness/schedule/{id}/exercises/{workoutId}/skip — Skip/unskip an exercise with a persisted reason.
 	mux.Handle("POST /api/fitness/schedule/{id}/exercises/{workoutId}/skip", reqAuth(http.HandlerFunc(s.handleSkipSessionExercise)))
+
+	// POST /api/fitness/schedule/{id}/review — Trainer marks an upcoming scheduled workout reviewed (visible to client).
+	mux.Handle("POST /api/fitness/schedule/{id}/review", reqAuth(http.HandlerFunc(s.handleReviewSession)))
 }
 
 // parseScheduleScope extracts client_id and group_id from either explicit query params
@@ -494,6 +497,9 @@ func (s *Service) handleUpdateSchedule(w http.ResponseWriter, r *http.Request) {
 			now := time.Now().UTC()
 			ses.CompletedAt = &now
 			ses.Status = "completed"
+			// 1-click complete: auto-record targets for any unlogged, unskipped exercises
+			// and carry completed reps/weights forward to future scheduled sessions.
+			s.autoCompleteAndCarryForwardLocked(ses, me, now)
 		} else {
 			ses.CompletedAt = nil
 			if ses.Status == "completed" {
@@ -998,9 +1004,194 @@ func (s *Service) handleRecordSessionLog(w http.ResponseWriter, r *http.Request)
 		ses.Status = "in_progress"
 	}
 	ses.UpdatedAt = now
+	if saved.Completed && !saved.Skipped {
+		s.propagateWorkoutTargetsLocked(ses, saved.WorkoutID, saved.RecordedSets, saved.RecordedReps, saved.RecordedWeight, saved.Unit)
+	}
 	s.mu.Unlock()
 
 	writeJSON(w, http.StatusCreated, saved)
+}
+
+func (s *Service) handleReviewSession(w http.ResponseWriter, r *http.Request) {
+	u, _ := auth.UserFromContext(r.Context())
+	me := s.ensureProfile(u)
+	id := r.PathValue("id")
+
+	if !isCoachProfile(me) {
+		http.Error(w, "forbidden: only trainers can mark workouts reviewed", http.StatusForbidden)
+		return
+	}
+
+	var req struct {
+		Reviewed *bool `json:"reviewed"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	reviewed := true
+	if req.Reviewed != nil {
+		reviewed = *req.Reviewed
+	}
+
+	s.mu.RLock()
+	ses, ok := s.sessions[id]
+	if !ok {
+		s.mu.RUnlock()
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	clientID := ses.ClientID
+	s.mu.RUnlock()
+
+	if !s.canAccessClient(me, clientID) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+
+	s.mu.Lock()
+	ses, ok = s.sessions[id]
+	if !ok {
+		s.mu.Unlock()
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	now := time.Now().UTC()
+	ses.TrainerReviewed = reviewed
+	if reviewed {
+		t := now
+		ses.TrainerReviewedAt = &t
+		ses.TrainerReviewedByID = me.UserID
+		ses.TrainerReviewedByName = me.DisplayName
+	} else {
+		ses.TrainerReviewedAt = nil
+		ses.TrainerReviewedByID = ""
+		ses.TrainerReviewedByName = ""
+	}
+	ses.UpdatedAt = now
+	cp := cloneSession(ses)
+	s.mu.Unlock()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"session": cp,
+	})
+}
+
+// autoCompleteAndCarryForwardLocked records completion logs using current target sets/reps/weight
+// for any unlogged, unskipped primary workouts when a client 1-click completes a session,
+// and propagates all completed workout numbers forward to future scheduled sessions.
+func (s *Service) autoCompleteAndCarryForwardLocked(ses *ScheduledSession, actor *Profile, now time.Time) {
+	if ses == nil {
+		return
+	}
+	existingByWorkout := make(map[string]*SessionWorkoutLog)
+	for _, lg := range s.sessionLogs[ses.ID] {
+		existingByWorkout[lg.WorkoutID] = lg
+	}
+
+	for _, item := range ses.PrimaryWorkouts {
+		if item.Skipped || item.WorkoutID == "" {
+			continue
+		}
+		if lg, ok := existingByWorkout[item.WorkoutID]; ok {
+			if lg.Skipped {
+				continue
+			}
+			if !lg.Completed {
+				lg.Completed = true
+				lg.RecordedAt = now
+			}
+			s.propagateWorkoutTargetsLocked(ses, lg.WorkoutID, lg.RecordedSets, lg.RecordedReps, lg.RecordedWeight, firstNonEmpty(lg.Unit, item.Unit, "lb"))
+			continue
+		}
+		unit := firstNonEmpty(item.Unit, "lb")
+		lg := &SessionWorkoutLog{
+			ID:               "slog-" + newID()[:12],
+			SessionID:        ses.ID,
+			ClientID:         ses.ClientID,
+			WorkoutID:        item.WorkoutID,
+			WorkoutTitle:     item.WorkoutTitle,
+			IsOptional:       false,
+			TargetSets:       item.TargetSets,
+			TargetReps:       item.TargetReps,
+			TargetWeight:     item.TargetWeight,
+			RecordedSets:     item.TargetSets,
+			RecordedReps:     item.TargetReps,
+			RecordedWeight:   item.TargetWeight,
+			Unit:             unit,
+			UsedPriorNumbers: item.UsedPriorNumbers,
+			Completed:        true,
+			LoggedByUserID:   actor.UserID,
+			LoggedByRole:     actor.Role,
+			AddedByRole:      effectiveAddedByRole(ses, item),
+			AddedByUserID:    item.AddedByUserID,
+			RecordedAt:       now,
+		}
+		s.sessionLogs[ses.ID] = append(s.sessionLogs[ses.ID], lg)
+		s.propagateWorkoutTargetsLocked(ses, item.WorkoutID, item.TargetSets, item.TargetReps, item.TargetWeight, unit)
+	}
+}
+
+// propagateWorkoutTargetsLocked updates future uncompleted, non-canceled scheduled sessions for
+// the same client that contain workoutID, carrying forward completed sets/reps/weight (plus any
+// configured progression step-ups between occurrences).
+func (s *Service) propagateWorkoutTargetsLocked(completedSes *ScheduledSession, workoutID string, sets, reps int, weight float64, unit string) {
+	if completedSes == nil || workoutID == "" {
+		return
+	}
+	if sets <= 0 && reps <= 0 && weight <= 0 {
+		return
+	}
+	completedItem := findSessionExerciseMut(completedSes, workoutID, "")
+	completedOcc := 0
+	if completedItem != nil {
+		completedOcc = completedItem.OccurrenceIndex
+	}
+
+	for _, other := range s.sessions {
+		if other.ID == completedSes.ID || other.ClientID != completedSes.ClientID {
+			continue
+		}
+		if other.Completed || other.Status == "completed" || other.Status == "canceled" {
+			continue
+		}
+		isFuture := other.ScheduledDate > completedSes.ScheduledDate ||
+			(other.ScheduledDate == completedSes.ScheduledDate && other.StartTime > completedSes.StartTime)
+		if !isFuture {
+			continue
+		}
+		updateList := func(items []SessionWorkoutItem) bool {
+			changed := false
+			for i := range items {
+				if items[i].WorkoutID != workoutID {
+					continue
+				}
+				nextWeight := weight
+				if items[i].ProgressionEveryN > 0 && items[i].ProgressionAmount != 0 && completedOcc > 0 && items[i].OccurrenceIndex > completedOcc {
+					prevSteps := (completedOcc - 1) / items[i].ProgressionEveryN
+					futureSteps := (items[i].OccurrenceIndex - 1) / items[i].ProgressionEveryN
+					if delta := futureSteps - prevSteps; delta > 0 {
+						nextWeight = weight + float64(delta)*items[i].ProgressionAmount
+					}
+				}
+				if sets > 0 {
+					items[i].TargetSets = sets
+				}
+				if reps > 0 {
+					items[i].TargetReps = reps
+				}
+				items[i].TargetWeight = nextWeight
+				if unit != "" {
+					items[i].Unit = unit
+				}
+				items[i].UsedPriorNumbers = true
+				changed = true
+			}
+			return changed
+		}
+		changedPrimary := updateList(other.PrimaryWorkouts)
+		changedOptional := updateList(other.OptionalWorkouts)
+		if changedPrimary || changedOptional {
+			other.UpdatedAt = time.Now().UTC()
+		}
+	}
 }
 
 func (s *Service) handleStartInPersonTraining(w http.ResponseWriter, r *http.Request) {
@@ -2027,6 +2218,10 @@ func cloneSession(ses *ScheduledSession) *ScheduledSession {
 	if ses.InPersonStartedAt != nil {
 		t := *ses.InPersonStartedAt
 		cp.InPersonStartedAt = &t
+	}
+	if ses.TrainerReviewedAt != nil {
+		t := *ses.TrainerReviewedAt
+		cp.TrainerReviewedAt = &t
 	}
 	if ses.CompletedAt != nil {
 		t := *ses.CompletedAt
