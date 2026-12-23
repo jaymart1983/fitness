@@ -1,6 +1,6 @@
 <script lang="ts">
   import { apiFetch } from '$lib/mwap/api.js';
-  import { workspace } from '$lib/fitness.svelte.js';
+  import { scopeStore } from '$lib/fitness/scope.svelte.js';
 
   interface Summary {
     workout_count: number;
@@ -11,64 +11,238 @@
     comms_providers?: Record<string, string>;
   }
 
+  interface SessionWorkoutItem {
+    workout_id: string;
+    workout_title: string;
+    target_sets: number;
+    target_reps: number;
+    target_weight: number;
+    unit?: string;
+    used_prior_numbers: boolean;
+  }
+
   interface ScheduledSession {
     id: string;
+    program_id?: string;
     client_id: string;
     workout_title: string;
     scheduled_date: string;
-    sets_reps: string;
-    notes: string;
+    start_time?: string;
+    duration_minutes?: number;
+    status?: string;
+    focus_text?: string;
+    focus_video_asset_id?: string;
+    focus_audio_asset_id?: string;
+    primary_workouts?: SessionWorkoutItem[];
+    optional_workouts?: SessionWorkoutItem[];
+    sets_reps?: string;
+    notes?: string;
     completed: boolean;
+    checked_in_at?: string;
+    checkin_distance_m?: number;
+    checkin_verified: boolean;
+    canceled_reason?: string;
+  }
+
+  interface SessionWorkoutLog {
+    id: string;
+    workout_id: string;
+    recorded_sets: number;
+    recorded_reps: number;
+    recorded_weight: number;
+    unit: string;
+    completed: boolean;
+    notes?: string;
   }
 
   let summary = $state<Summary | null>(null);
   let sessions = $state<ScheduledSession[]>([]);
+  let clientNames = $state<Record<string, string>>({});
+
+  // Active Workout PWA Auto-Launch state (Client)
+  let activeSession = $state<ScheduledSession | null>(null);
+  let activeLogs = $state<SessionWorkoutLog[]>([]);
+  let showFullDashboardOverride = $state(false);
+  let checkingIn = $state(false);
+  let activeStatusMsg = $state('');
+  let activeLogDrafts = $state<
+    Record<string, { sets: number; reps: number; weight: number; unit: string; completed: boolean; notes: string }>
+  >({});
+
+  // Trainer client status & sharing state
   let editBadge = $state('On Track');
   let editNote = $state('');
   let shareTrainerId = $state('');
   let statusSaved = $state('');
 
-  async function loadDashboard(clientId: string) {
-    const qs = clientId ? `?client_id=${encodeURIComponent(clientId)}` : '';
+  const upcomingSessions = $derived(
+    sessions.filter((s) => !s.completed && s.status !== 'completed' && s.status !== 'canceled').slice(0, 6)
+  );
+  const canceledSessions = $derived(sessions.filter((s) => s.status === 'canceled'));
+  const recentCheckIns = $derived(sessions.filter((s) => Boolean(s.checked_in_at)).slice(0, 5));
+  const priorityNotifications = $derived(scopeStore.notifications.slice(0, 6));
+
+  function seedActiveDrafts(ses: ScheduledSession, logs: SessionWorkoutLog[]) {
+    const next: typeof activeLogDrafts = {};
+    const all = [...(ses.primary_workouts ?? []), ...(ses.optional_workouts ?? [])];
+    for (const w of all) {
+      const existing = logs.find((l) => l.workout_id === w.workout_id);
+      next[w.workout_id] = {
+        sets: existing ? existing.recorded_sets : w.target_sets || 3,
+        reps: existing ? existing.recorded_reps : w.target_reps || 10,
+        weight: existing ? existing.recorded_weight : w.target_weight || 0,
+        unit: existing?.unit || w.unit || 'lb',
+        completed: existing ? existing.completed : false,
+        notes: existing?.notes || ''
+      };
+    }
+    activeLogDrafts = next;
+  }
+
+  async function loadDashboard() {
+    if (!scopeStore.authenticated || !scopeStore.me) return;
+    const qs = scopeStore.scopeQueryString ? `?${scopeStore.scopeQueryString}` : '';
+
+    // For Clients, check if there is an active scheduled workout window (±45 min) to auto-launch.
+    if (!scopeStore.isTrainer) {
+      const activeRes = await apiFetch<{
+        active: boolean;
+        session: ScheduledSession | null;
+        logs?: SessionWorkoutLog[];
+      }>(`/api/fitness/schedule/active?now=${encodeURIComponent(new Date().toISOString())}`).catch(() => ({
+        active: false,
+        session: null,
+        logs: []
+      }));
+      if (activeRes.active && activeRes.session) {
+        activeSession = activeRes.session;
+        activeLogs = activeRes.logs ?? [];
+        seedActiveDrafts(activeRes.session, activeLogs);
+      } else {
+        activeSession = null;
+        activeLogs = [];
+      }
+    } else {
+      activeSession = null;
+      activeLogs = [];
+    }
+
     const [sum, sched] = await Promise.all([
       apiFetch<Summary>(`/api/fitness/summary${qs}`),
-      apiFetch<{ sessions: ScheduledSession[] }>(`/api/fitness/schedule${qs}`)
+      apiFetch<{ sessions: ScheduledSession[]; client_names?: Record<string, string> }>(`/api/fitness/schedule${qs}`)
     ]);
     summary = sum;
     sessions = sched.sessions ?? [];
+    clientNames = sched.client_names ?? {};
+  }
+
+  async function activeCheckInGPS() {
+    if (!activeSession) return;
+    const sid = activeSession.id;
+    checkingIn = true;
+    activeStatusMsg = '';
+    const post = async (lat?: number, lng?: number) => {
+      try {
+        const body: Record<string, number> = {};
+        if (typeof lat === 'number' && typeof lng === 'number') {
+          body.lat = lat;
+          body.lng = lng;
+        }
+        const res = await apiFetch<{
+          at_preferred_gym: boolean;
+          distance_meters?: number | null;
+          preferred_gym_name?: string;
+        }>(`/api/fitness/schedule/${encodeURIComponent(sid)}/checkin`, {
+          method: 'POST',
+          body: JSON.stringify(body)
+        });
+        activeStatusMsg = res.at_preferred_gym
+          ? `Checked in & verified at ${res.preferred_gym_name || 'Preferred Gym'} (${Math.round(res.distance_meters ?? 0)}m).`
+          : 'Checked in! Log your sets below.';
+        await loadDashboard();
+      } finally {
+        checkingIn = false;
+      }
+    };
+
+    if (typeof navigator !== 'undefined' && 'geolocation' in navigator) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => void post(pos.coords.latitude, pos.coords.longitude),
+        () => void post(),
+        { enableHighAccuracy: true, timeout: 6000 }
+      );
+    } else {
+      await post();
+    }
+  }
+
+  async function saveActiveWorkoutLog(item: SessionWorkoutItem, isOptional: boolean) {
+    if (!activeSession) return;
+    const draft = activeLogDrafts[item.workout_id];
+    if (!draft) return;
+    await apiFetch(`/api/fitness/schedule/${encodeURIComponent(activeSession.id)}/logs`, {
+      method: 'POST',
+      body: JSON.stringify({
+        workout_id: item.workout_id,
+        workout_title: item.workout_title,
+        is_optional: isOptional,
+        target_sets: item.target_sets,
+        target_reps: item.target_reps,
+        target_weight: item.target_weight,
+        recorded_sets: Number(draft.sets) || 0,
+        recorded_reps: Number(draft.reps) || 0,
+        recorded_weight: Number(draft.weight) || 0,
+        unit: draft.unit || item.unit || 'lb',
+        used_prior_numbers: item.used_prior_numbers,
+        completed: draft.completed,
+        notes: draft.notes.trim()
+      })
+    });
+    activeStatusMsg = `Saved ${item.workout_title}: ${draft.sets}×${draft.reps} @ ${draft.weight} ${draft.unit}.`;
+    await loadDashboard();
+  }
+
+  async function completeActiveSession() {
+    if (!activeSession) return;
+    await apiFetch(`/api/fitness/schedule/${encodeURIComponent(activeSession.id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ completed: true })
+    });
+    activeStatusMsg = 'Workout completed! Great job.';
+    await loadDashboard();
   }
 
   async function saveClientStatus(e: SubmitEvent) {
     e.preventDefault();
-    const cli = workspace.selectedClient;
+    const cli = scopeStore.selectedClient;
     if (!cli) return;
     await apiFetch(`/api/fitness/profiles/${encodeURIComponent(cli.user_id)}`, {
       method: 'PUT',
       body: JSON.stringify({ status_badge: editBadge, status_note: editNote.trim() })
     });
     statusSaved = 'Status updated!';
-    await workspace.refresh();
+    await scopeStore.refresh();
   }
 
   async function shareClient() {
-    const cli = workspace.selectedClient;
+    const cli = scopeStore.selectedClient;
     if (!cli || !shareTrainerId) return;
     await apiFetch(`/api/fitness/clients/${encodeURIComponent(cli.user_id)}/share`, {
       method: 'POST',
       body: JSON.stringify({ trainer_id: shareTrainerId })
     });
     shareTrainerId = '';
-    await workspace.refresh();
+    await scopeStore.refresh();
   }
 
   async function revokeShare(trainerId: string) {
-    const cli = workspace.selectedClient;
+    const cli = scopeStore.selectedClient;
     if (!cli) return;
     await apiFetch(
       `/api/fitness/clients/${encodeURIComponent(cli.user_id)}/share/${encodeURIComponent(trainerId)}`,
       { method: 'DELETE' }
     );
-    await workspace.refresh();
+    await scopeStore.refresh();
   }
 
   async function toggleComplete(ses: ScheduledSession) {
@@ -76,189 +250,477 @@
       method: 'PATCH',
       body: JSON.stringify({ completed: !ses.completed })
     });
-    await loadDashboard(workspace.effectiveClientId);
+    await loadDashboard();
   }
 
   $effect(() => {
-    const cid = workspace.effectiveClientId;
-    const cli = workspace.selectedClient;
+    void scopeStore.scopeQueryString;
+    const cli = scopeStore.selectedClient;
     if (cli) {
       editBadge = cli.status_badge || 'On Track';
       editNote = cli.status_note || '';
     }
     statusSaved = '';
-    if (workspace.authenticated) {
-      void loadDashboard(cid);
+    if (scopeStore.authenticated) {
+      void loadDashboard();
     }
   });
 </script>
 
-{#if summary && workspace.me}
-  <div class="stack">
-    {#if workspace.isTrainer && workspace.selectedClient}
-      <!-- Selected Client Focus Header -->
-      <section class="mwap-card stack">
-        <div class="row" style="justify-content:space-between;">
+{#if scopeStore.me}
+  <!-- Client Active Workout Auto-Launch Mode -->
+  {#if !scopeStore.isTrainer && activeSession && !showFullDashboardOverride}
+    <div class="stack">
+      <section class="mwap-card active-hero stack">
+        <div class="row" style="justify-content:space-between;align-items:flex-start;">
           <div>
-            <h1 style="margin:0;">{workspace.selectedClient.display_name}</h1>
+            <span class="pill pill-live">Active Workout Window</span>
+            <h1 style="margin:0.35rem 0 0;">{activeSession.workout_title}</h1>
             <p class="muted" style="margin:0.2rem 0 0;">
-              {workspace.selectedClient.email || 'No email'} ·
-              {workspace.selectedClient.phone_number || 'No phone'}
-              {#if workspace.selectedClient.goals}
-                · Goal: {workspace.selectedClient.goals}
-              {/if}
+              {activeSession.scheduled_date}
+              {#if activeSession.start_time} · {activeSession.start_time}{/if}
+              {#if activeSession.duration_minutes} · {activeSession.duration_minutes} min{/if}
             </p>
           </div>
           <div class="row">
-            <a href="/chat" class="mwap-btn">Message</a>
-            <a href="/programs" class="mwap-btn">Build Program</a>
+            <a
+              href="/messages?in_workout=1&session_id={encodeURIComponent(activeSession.id)}"
+              class="mwap-btn mwap-btn-primary"
+            >
+              Message Trainer
+            </a>
             <button
               type="button"
-              class="mwap-btn mwap-btn-primary"
-              onclick={() =>
-                workspace.startCall(
-                  workspace.selectedClient!.user_id,
-                  workspace.selectedClient!.display_name,
-                  `Coaching Call with ${workspace.selectedClient!.display_name}`
-                )}
+              class="mwap-btn"
+              disabled={checkingIn}
+              onclick={activeCheckInGPS}
             >
-              Video Call
+              {checkingIn ? 'Locating…' : activeSession.checked_in_at ? 'Re-Check In (GPS)' : 'Check In (GPS)'}
+            </button>
+            <button type="button" class="mwap-btn" onclick={() => (showFullDashboardOverride = true)}>
+              Full Dashboard
             </button>
           </div>
         </div>
 
-        <form class="row" onsubmit={saveClientStatus}>
-          <select class="mwap-input" bind:value={editBadge}>
-            <option value="On Track">On Track</option>
-            <option value="Needs Check-In">Needs Check-In</option>
-            <option value="Form Review">Form Review</option>
-            <option value="Paused">Paused</option>
-          </select>
-          <input
-            class="mwap-input"
-            style="flex:1;min-width:200px;"
-            placeholder="Client status note (shown in right roster)…"
-            bind:value={editNote}
-          />
-          <button type="submit" class="mwap-btn">Save Status</button>
-          {#if statusSaved}<span class="muted">{statusSaved}</span>{/if}
-        </form>
+        {#if activeSession.checked_in_at}
+          <div class="row">
+            <span class="pill pill-live">
+              {activeSession.checkin_verified ? 'Verified at Preferred Gym' : 'Checked In'}
+            </span>
+            <span class="muted">
+              {new Date(activeSession.checked_in_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+              {#if typeof activeSession.checkin_distance_m === 'number'}
+                · {Math.round(activeSession.checkin_distance_m)}m from preferred gym
+              {/if}
+            </span>
+          </div>
+        {/if}
 
-        {#if workspace.selectedClient.is_owner}
-          <div class="share-bar row">
-            <strong class="muted">Share client with another trainer:</strong>
-            <select class="mwap-input" bind:value={shareTrainerId}>
-              <option value="">Select trainer…</option>
-              {#each workspace.trainers.filter((t) => t.user_id !== workspace.me?.user_id) as tr (tr.user_id)}
-                <option value={tr.user_id}>{tr.display_name}</option>
-              {/each}
-            </select>
-            <button type="button" class="mwap-btn" onclick={shareClient} disabled={!shareTrainerId}>Share Access</button>
-            {#each workspace.selectedClient.shared_with_trainer_ids ?? [] as tid (tid)}
-              <span class="pill">
-                Shared: {workspace.trainers.find((t) => t.user_id === tid)?.display_name ?? tid}
-                <button type="button" class="x-btn" onclick={() => revokeShare(tid)}>×</button>
-              </span>
-            {/each}
+        {#if activeStatusMsg}
+          <div class="muted" role="status" aria-live="polite"><strong>{activeStatusMsg}</strong></div>
+        {/if}
+
+        {#if activeSession.focus_text || activeSession.focus_video_asset_id || activeSession.focus_audio_asset_id}
+          <div class="focus-panel stack">
+            <strong>Trainer Focus Brief</strong>
+            {#if activeSession.focus_text}<p style="margin:0;">{activeSession.focus_text}</p>{/if}
+            {#if activeSession.focus_video_asset_id}
+              <div class="muted">Video Brief: <code>{activeSession.focus_video_asset_id}</code></div>
+            {/if}
+            {#if activeSession.focus_audio_asset_id}
+              <div class="muted">Audio Brief: <code>{activeSession.focus_audio_asset_id}</code></div>
+            {/if}
           </div>
         {/if}
       </section>
-    {:else if workspace.isTrainer}
-      <!-- Trainer (Me) Global Overview -->
+
+      {#if activeSession.primary_workouts && activeSession.primary_workouts.length > 0}
+        <section class="mwap-card stack">
+          <h2 style="margin:0;">Primary Workouts</h2>
+          {#each activeSession.primary_workouts as w (w.workout_id)}
+            {@const draft = activeLogDrafts[w.workout_id]}
+            <div class="session-row">
+              <div>
+                <strong>{w.workout_title}</strong>
+                <div class="muted">
+                  Target: {w.target_sets}×{w.target_reps} @ {w.target_weight} {w.unit || 'lb'}
+                  {#if w.used_prior_numbers} · Prior numbers used{/if}
+                </div>
+              </div>
+              {#if draft}
+                <div class="row">
+                  <label class="mini-field">
+                    <span>Sets</span>
+                    <input type="number" min="0" class="mwap-input" bind:value={draft.sets} />
+                  </label>
+                  <label class="mini-field">
+                    <span>Reps</span>
+                    <input type="number" min="0" class="mwap-input" bind:value={draft.reps} />
+                  </label>
+                  <label class="mini-field">
+                    <span>Weight</span>
+                    <input type="number" min="0" step="2.5" class="mwap-input" bind:value={draft.weight} />
+                  </label>
+                  <label class="row" style="padding-top:1rem;">
+                    <input type="checkbox" bind:checked={draft.completed} />
+                    <span>Done</span>
+                  </label>
+                  <button
+                    type="button"
+                    class="mwap-btn mwap-btn-primary"
+                    style="margin-top:1rem;"
+                    onclick={() => saveActiveWorkoutLog(w, false)}
+                  >
+                    Save
+                  </button>
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </section>
+      {/if}
+
+      {#if activeSession.optional_workouts && activeSession.optional_workouts.length > 0}
+        <section class="mwap-card stack">
+          <h2 style="margin:0;">Optional Bonus Workouts</h2>
+          {#each activeSession.optional_workouts as w (w.workout_id)}
+            {@const draft = activeLogDrafts[w.workout_id]}
+            <div class="session-row">
+              <div>
+                <strong>{w.workout_title}</strong>
+                <div class="muted">Target: {w.target_sets}×{w.target_reps} @ {w.target_weight} {w.unit || 'lb'}</div>
+              </div>
+              {#if draft}
+                <div class="row">
+                  <label class="mini-field">
+                    <span>Sets</span>
+                    <input type="number" min="0" class="mwap-input" bind:value={draft.sets} />
+                  </label>
+                  <label class="mini-field">
+                    <span>Reps</span>
+                    <input type="number" min="0" class="mwap-input" bind:value={draft.reps} />
+                  </label>
+                  <label class="mini-field">
+                    <span>Weight</span>
+                    <input type="number" min="0" step="2.5" class="mwap-input" bind:value={draft.weight} />
+                  </label>
+                  <button
+                    type="button"
+                    class="mwap-btn"
+                    style="margin-top:1rem;"
+                    onclick={() => saveActiveWorkoutLog(w, true)}
+                  >
+                    Save
+                  </button>
+                </div>
+              {/if}
+            </div>
+          {/each}
+        </section>
+      {/if}
+
       <section class="mwap-card row" style="justify-content:space-between;">
-        <div>
-          <h1 style="margin:0;">Trainer Dashboard — {workspace.me.display_name} (Me)</h1>
-          <p class="muted" style="margin:0.2rem 0 0;">
-            Viewing all clients' programs, schedule, equipment, messages, and full workout library.
-            Select any client on the right to focus the workspace on them.
-          </p>
-        </div>
-        <a href="/workouts" class="mwap-btn mwap-btn-primary">Open Video Studio</a>
-      </section>
-    {:else}
-      <!-- Client Dashboard -->
-      <section class="mwap-card row" style="justify-content:space-between;">
-        <div>
-          <h1 style="margin:0;">My Training Plan — {workspace.me.display_name}</h1>
-          <p class="muted" style="margin:0.2rem 0 0;">
-            Your scheduled workouts, form checks, and direct coaching channel.
-          </p>
-        </div>
-        <button type="button" class="mwap-btn" onclick={() => workspace.switchRole()}>
-          Switch to Trainer View
+        <a href="/schedule?session_id={encodeURIComponent(activeSession.id)}" class="mwap-btn">
+          Open in Full Schedule
+        </a>
+        <button type="button" class="mwap-btn mwap-btn-primary" onclick={completeActiveSession}>
+          Finish &amp; Mark Workout Complete
         </button>
       </section>
-    {/if}
+    </div>
+  {:else if summary}
+    <!-- Standard Unified Trainer / Client Dashboard -->
+    <div class="stack">
+      {#if !scopeStore.isTrainer && activeSession}
+        <section class="mwap-card active-hero row" style="justify-content:space-between;">
+          <div>
+            <strong>Active Workout Ready: {activeSession.workout_title}</strong>
+            <div class="muted">{activeSession.scheduled_date} · {activeSession.start_time || 'Now'}</div>
+          </div>
+          <div class="row">
+            <a
+              href="/messages?in_workout=1&session_id={encodeURIComponent(activeSession.id)}"
+              class="mwap-btn"
+            >
+              Message Trainer
+            </a>
+            <button type="button" class="mwap-btn mwap-btn-primary" onclick={() => (showFullDashboardOverride = false)}>
+              Resume Active Workout
+            </button>
+          </div>
+        </section>
+      {/if}
 
-    <section class="grid-3">
-      <a href="/workouts" class="mwap-card stat-card">
-        <span class="muted">{workspace.selectedClient ? 'Matched Workouts' : 'Workout Library'}</span>
-        <strong>{summary.workout_count}</strong>
-      </a>
-      <a href="/programs" class="mwap-card stat-card">
-        <span class="muted">Scheduled Sessions</span>
-        <strong>{summary.session_count}</strong>
-      </a>
-      <a href="/equipment" class="mwap-card stat-card">
-        <span class="muted">Equipment Items</span>
-        <strong>{summary.equipment_count}</strong>
-      </a>
-      <a href="/chat" class="mwap-card stat-card">
-        <span class="muted">Pending Form Checks</span>
-        <strong>{summary.pending_checks}</strong>
-      </a>
-    </section>
-
-    <section class="mwap-card stack">
-      <div class="row" style="justify-content:space-between;">
-        <h2 style="margin:0;">
-          {workspace.selectedClient ? `${workspace.selectedClient.display_name}'s Schedule` : 'Upcoming Schedule'}
-        </h2>
-        <a href="/programs" class="mwap-btn">Manage Schedule</a>
-      </div>
-      {#if sessions.length === 0}
-        <p class="muted">No sessions scheduled yet.</p>
-      {:else}
-        {#each sessions as ses (ses.id)}
-          <div class="session-row">
+      {#if scopeStore.isTrainer && scopeStore.selectedClient}
+        <!-- Selected Client Focus Header -->
+        <section class="mwap-card stack">
+          <div class="row" style="justify-content:space-between;">
             <div>
-              <strong>{ses.workout_title}</strong>
-              <div class="muted">{ses.scheduled_date} · {ses.sets_reps || 'Custom sets/reps'}</div>
-              {#if ses.notes}<div class="muted">{ses.notes}</div>{/if}
+              <h1 style="margin:0;">{scopeStore.selectedClient.display_name}</h1>
+              <p class="muted" style="margin:0.2rem 0 0;">
+                {scopeStore.selectedClient.email || 'No email'} ·
+                {scopeStore.selectedClient.phone_number || 'No phone'}
+                {#if scopeStore.selectedClient.preferred_gym_name}
+                  · Gym: {scopeStore.selectedClient.preferred_gym_name}
+                {/if}
+                {#if scopeStore.selectedClient.goals}
+                  · Goal: {scopeStore.selectedClient.goals}
+                {/if}
+              </p>
             </div>
             <div class="row">
-              <a href="/chat" class="mwap-btn">Form Check / Chat</a>
+              <a href="/messages" class="mwap-btn">Messages</a>
+              <a href="/program" class="mwap-btn">Program</a>
+              <a href="/schedule" class="mwap-btn">Schedule</a>
               <button
                 type="button"
-                class="mwap-btn"
-                class:mwap-btn-primary={!ses.completed}
-                onclick={() => toggleComplete(ses)}
+                class="mwap-btn mwap-btn-primary"
+                onclick={() =>
+                  scopeStore.startCall(
+                    scopeStore.selectedClient!.user_id,
+                    scopeStore.selectedClient!.display_name,
+                    `Coaching Call with ${scopeStore.selectedClient!.display_name}`
+                  )}
               >
-                {ses.completed ? 'Completed' : 'Mark Done'}
+                Video Call
               </button>
             </div>
           </div>
-        {/each}
-      {/if}
-    </section>
 
-    {#if summary.comms_providers && workspace.isTrainer && !workspace.selectedClient}
-      <section class="mwap-card row" style="justify-content:space-between;">
-        <div>
-          <strong>Connected Messaging Channels</strong>
-          <div class="muted">Two-way replies sync into client chats &amp; Notifications</div>
+          <form class="row" onsubmit={saveClientStatus}>
+            <select class="mwap-input" bind:value={editBadge} aria-label="Client status badge">
+              <option value="On Track">On Track</option>
+              <option value="Needs Check-In">Needs Check-In</option>
+              <option value="Form Review">Form Review</option>
+              <option value="Paused">Paused</option>
+            </select>
+            <input
+              class="mwap-input"
+              style="flex:1;min-width:200px;"
+              placeholder="Client status note…"
+              bind:value={editNote}
+            />
+            <button type="submit" class="mwap-btn">Save Status</button>
+            {#if statusSaved}<span class="muted">{statusSaved}</span>{/if}
+          </form>
+
+          {#if scopeStore.selectedClient.is_owner}
+            <div class="share-bar row">
+              <strong class="muted">Share client with another trainer:</strong>
+              <select class="mwap-input" bind:value={shareTrainerId} aria-label="Trainer to share with">
+                <option value="">Select trainer…</option>
+                {#each scopeStore.trainers.filter((t) => t.user_id !== scopeStore.me?.user_id) as tr (tr.user_id)}
+                  <option value={tr.user_id}>{tr.display_name}</option>
+                {/each}
+              </select>
+              <button type="button" class="mwap-btn" onclick={shareClient} disabled={!shareTrainerId}>Share Access</button>
+              {#each scopeStore.selectedClient.shared_with_trainer_ids ?? [] as tid (tid)}
+                <span class="pill">
+                  Shared: {scopeStore.trainers.find((t) => t.user_id === tid)?.display_name ?? tid}
+                  <button type="button" class="x-btn" onclick={() => revokeShare(tid)}>×</button>
+                </span>
+              {/each}
+            </div>
+          {/if}
+        </section>
+      {:else if scopeStore.isTrainer}
+        <!-- Trainer Aggregate / Group Dashboard Header -->
+        <section class="mwap-card row" style="justify-content:space-between;">
+          <div>
+            <div class="row">
+              <h1 style="margin:0;">Dashboard</h1>
+              <span class="pill">{scopeStore.scope.label}</span>
+            </div>
+            <p class="muted" style="margin:0.2rem 0 0;">
+              Aggregated schedule, priority messages, check-ins, and coaching widgets for your active scope.
+            </p>
+          </div>
+          <div class="row">
+            <a href="/schedule" class="mwap-btn">Open Schedule</a>
+            <a href="/workouts" class="mwap-btn mwap-btn-primary">Workout Library</a>
+          </div>
+        </section>
+      {:else}
+        <!-- Client Dashboard Header -->
+        <section class="mwap-card row" style="justify-content:space-between;">
+          <div>
+            <h1 style="margin:0;">My Training Dashboard — {scopeStore.me.display_name}</h1>
+            <p class="muted" style="margin:0.2rem 0 0;">
+              Your upcoming workouts, program goals, and direct coaching channel.
+            </p>
+          </div>
+          <div class="row">
+            <a href="/schedule" class="mwap-btn mwap-btn-primary">Schedule / AI Workout</a>
+            <a href="/messages" class="mwap-btn">Messages</a>
+          </div>
+        </section>
+      {/if}
+
+      <!-- Modular Summary Widget Grid -->
+      <section class="grid-3" aria-label="Summary metrics">
+        <a href="/schedule" class="mwap-card stat-card">
+          <span class="muted">Scheduled Sessions</span>
+          <strong>{summary.session_count}</strong>
+        </a>
+        <a href="/workouts" class="mwap-card stat-card">
+          <span class="muted">{scopeStore.selectedClient ? 'Matched Workouts' : 'Workout Library'}</span>
+          <strong>{summary.workout_count}</strong>
+        </a>
+        <a href="/equipment" class="mwap-card stat-card">
+          <span class="muted">Equipment Items</span>
+          <strong>{summary.equipment_count}</strong>
+        </a>
+        <a href="/messages" class="mwap-card stat-card">
+          <span class="muted">Unread / Priority Alerts</span>
+          <strong>{scopeStore.unreadNotificationsCount}</strong>
+        </a>
+        {#if scopeStore.isTrainer && scopeStore.scope.kind === 'all'}
+          <div class="mwap-card stat-card">
+            <span class="muted">Unlinked Clients</span>
+            <strong>{scopeStore.unlinkedClients.length}</strong>
+          </div>
+          <a href="/schedule" class="mwap-card stat-card">
+            <span class="muted">Canceled Sessions</span>
+            <strong>{canceledSessions.length}</strong>
+          </a>
+        {/if}
+      </section>
+
+      <!-- Two-Column Modular Dashboard Widgets: Upcoming Schedule + Priority Messages/Alerts -->
+      <section class="grid-2">
+        <div class="mwap-card stack">
+          <div class="row" style="justify-content:space-between;">
+            <h2 style="margin:0;">Upcoming Workouts</h2>
+            <a href="/schedule" class="mwap-btn">View All</a>
+          </div>
+          {#if upcomingSessions.length === 0}
+            <p class="muted" style="margin:0;">No upcoming sessions scheduled yet.</p>
+          {:else}
+            {#each upcomingSessions as ses (ses.id)}
+              <div class="session-row">
+                <div>
+                  <strong>{ses.workout_title}</strong>
+                  <div class="muted">
+                    {ses.scheduled_date}
+                    {#if ses.start_time} · {ses.start_time}{/if}
+                    {#if scopeStore.isTrainer && clientNames[ses.client_id]}
+                      · {clientNames[ses.client_id]}
+                    {/if}
+                  </div>
+                  {#if ses.checked_in_at}
+                    <div class="muted">
+                      {ses.checkin_verified ? '✓ Verified at preferred gym' : 'Checked in'}
+                    </div>
+                  {/if}
+                </div>
+                <div class="row">
+                  <a href="/schedule?session_id={encodeURIComponent(ses.id)}" class="mwap-btn">Open</a>
+                  <button
+                    type="button"
+                    class="mwap-btn"
+                    class:mwap-btn-primary={!ses.completed}
+                    onclick={() => toggleComplete(ses)}
+                  >
+                    {ses.completed ? 'Done' : 'Complete'}
+                  </button>
+                </div>
+              </div>
+            {/each}
+          {/if}
         </div>
-        <div class="row">
-          {#each Object.entries(summary.comms_providers) as [ch, prov] (ch)}
-            <span class="pill">{ch.toUpperCase()}: {prov}</span>
-          {/each}
+
+        <div class="mwap-card stack">
+          <div class="row" style="justify-content:space-between;">
+            <h2 style="margin:0;">Priority Messages &amp; Alerts</h2>
+            <a href="/messages" class="mwap-btn">Open Messages</a>
+          </div>
+          {#if priorityNotifications.length === 0}
+            <p class="muted" style="margin:0;">All caught up — no unread notifications.</p>
+          {:else}
+            {#each priorityNotifications as n (n.id)}
+              <a href={n.link_url || '/messages'} class="session-row notif-row">
+                <div>
+                  <div class="row">
+                    <strong>{n.title}</strong>
+                    {#if n.priority === 'in_workout' || n.priority === 'high'}
+                      <span class="pill pill-live">{n.priority}</span>
+                    {/if}
+                  </div>
+                  <div class="muted">{n.snippet}</div>
+                </div>
+                <span class="muted">{n.channel || n.kind}</span>
+              </a>
+            {/each}
+          {/if}
         </div>
       </section>
-    {/if}
-  </div>
+
+      <!-- Trainer Aggregate Feed Widgets (Recent Gym Check-Ins & Unlinked Clients) -->
+      {#if scopeStore.isTrainer && (recentCheckIns.length > 0 || scopeStore.unlinkedClients.length > 0)}
+        <section class="grid-2">
+          {#if recentCheckIns.length > 0}
+            <div class="mwap-card stack">
+              <h2 style="margin:0;">Recent Gym Check-Ins</h2>
+              {#each recentCheckIns as ci (ci.id)}
+                <div class="session-row">
+                  <div>
+                    <strong>{clientNames[ci.client_id] || ci.client_id}</strong> — {ci.workout_title}
+                    <div class="muted">
+                      {ci.scheduled_date}
+                      {#if typeof ci.checkin_distance_m === 'number'}
+                        · {Math.round(ci.checkin_distance_m)}m from gym
+                      {/if}
+                    </div>
+                  </div>
+                  <span class="pill" class:pill-live={ci.checkin_verified}>
+                    {ci.checkin_verified ? 'Verified' : 'Checked In'}
+                  </span>
+                </div>
+              {/each}
+            </div>
+          {/if}
+
+          {#if scopeStore.unlinkedClients.length > 0}
+            <div class="mwap-card stack">
+              <h2 style="margin:0;">Unlinked Clients Looking for a Trainer</h2>
+              {#each scopeStore.unlinkedClients as uc (uc.user_id)}
+                <div class="session-row">
+                  <div>
+                    <strong>{uc.display_name}</strong>
+                    <div class="muted">{uc.email || uc.phone_number || 'New signup'}</div>
+                  </div>
+                  <button
+                    type="button"
+                    class="mwap-btn mwap-btn-primary"
+                    onclick={() => scopeStore.claimClient(uc.user_id)}
+                  >
+                    Claim
+                  </button>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </section>
+      {/if}
+    </div>
+  {/if}
 {/if}
 
 <style>
+  .active-hero {
+    border-color: var(--accent);
+  }
+  .pill-live {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .focus-panel {
+    background: var(--surface-2);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--r-md);
+    padding: 0.75rem;
+  }
   .stat-card {
     display: flex;
     flex-direction: column;
@@ -278,6 +740,18 @@
     border-radius: var(--r-md);
     background: var(--surface-2);
     border: 1px solid var(--border-subtle);
+    color: var(--text);
+  }
+  .notif-row:hover {
+    border-color: var(--accent);
+    text-decoration: none;
+  }
+  .mini-field {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    font-size: 0.78rem;
+    width: 84px;
   }
   .share-bar {
     padding-top: 0.5rem;
