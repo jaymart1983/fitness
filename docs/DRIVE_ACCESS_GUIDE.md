@@ -34,7 +34,7 @@
 
 ## 3. Google Cloud OAuth Setup
 
-Add these Authorized Redirect URIs to the shared **Homelab Google OAuth 2.0 Web Client** (`HOMELAB_GOOGLE_CLIENT_ID`):
+Add these Authorized Redirect URIs to the shared **Google OAuth 2.0 Web Client** (`HOMELAB_GOOGLE_CLIENT_ID`):
 - **Authorized JavaScript Origin:** `https://fitness.example.com`
 - **Authorized Redirect URIs:**
   - `https://fitness.example.com/auth/google/callback`
@@ -57,9 +57,9 @@ Add these Authorized Redirect URIs to the shared **Homelab Google OAuth 2.0 Web 
 ```bash
 FITNESS_APP_URL=https://fitness.example.com
 FITNESS_SESSION_SECRET=          # >= 32 random bytes
-HOMELAB_GOOGLE_CLIENT_ID=        # Shared Homelab Google OIDC Client ID
-HOMELAB_GOOGLE_CLIENT_SECRET=    # Shared Homelab Google OIDC Client Secret
-FITNESS_AUTH_ALLOWED_EMAILS=     # Seed from /path/to/auth-allowlist.env + trainer email
+HOMELAB_GOOGLE_CLIENT_ID=        # Google OIDC Client ID
+HOMELAB_GOOGLE_CLIENT_SECRET=    # Google OIDC Client Secret
+FITNESS_AUTH_ALLOWED_EMAILS=     # Comma-separated allowed user & trainer emails (e.g. user@example.com)
 FITNESS_AUTH_ADMIN_EMAILS=
 FITNESS_DB_PASSWORD=             # fitness_owner (migrations & backups)
 FITNESS_DB_APP_PASSWORD=         # fitness_app (least-privilege runtime)
