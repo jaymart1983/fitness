@@ -213,7 +213,7 @@
           {uploadingAvatar ? 'Uploading…' : 'Upload Profile Photo'}
           <input type="file" accept="image/*" hidden onchange={handleAvatarUpload} />
         </label>
-        <span class="muted">Shown in the top-left avatar badge and messaging threads.</span>
+        <span class="muted">Shown in your top-right profile avatar and messaging threads.</span>
       </div>
     </div>
 
