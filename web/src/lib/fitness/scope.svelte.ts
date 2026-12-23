@@ -1,4 +1,4 @@
-import { apiFetch } from '$lib/mwap/api.js';
+import { apiFetch, type SSOApp } from '$lib/mwap/api.js';
 import type { RtcCall } from '$lib/mwap/components/VideoCallOverlay.svelte';
 
 export interface LoginHistoryEntry {
@@ -106,6 +106,8 @@ class FitnessScopeStore {
   me = $state<FitnessProfile | null>(null);
   capabilities = $state<string[]>([]);
   canPreviewRoles = $state(false);
+  ssoEnabled = $state(false);
+  ssoApps = $state<SSOApp[]>([]);
   myClients = $state<ClientRosterEntry[]>([]);
   unlinkedClients = $state<ClientRosterEntry[]>([]);
   otherClients = $state<ClientRosterEntry[]>([]);
@@ -192,10 +194,15 @@ class FitnessScopeStore {
         profile: FitnessProfile;
         capabilities?: string[];
         can_preview_roles?: boolean;
+        sso_enabled?: boolean;
+        sso_apps?: SSOApp[];
       }>('/api/fitness/summary');
       this.me = sum.profile;
       this.capabilities = sum.capabilities ?? [];
       this.canPreviewRoles = Boolean(sum.can_preview_roles);
+      const allowSwitcher = Boolean(sum.sso_enabled) && this.isAdmin;
+      this.ssoEnabled = allowSwitcher;
+      this.ssoApps = allowSwitcher ? (sum.sso_apps ?? []) : [];
       this.authenticated = true;
 
       if (this.isTrainer) {

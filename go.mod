@@ -2,7 +2,7 @@ module github.com/jaymart1983/fitness
 
 go 1.26.0
 
-require github.com/jaymart1983/modular-web-app-platform v0.3.1
+require github.com/jaymart1983/homelab-ops/platform v0.8.0
 
 require (
 	github.com/coder/websocket v1.8.17 // indirect

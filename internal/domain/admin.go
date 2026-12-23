@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jaymart1983/modular-web-app-platform/pkg/auth"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/auth"
 )
 
 // AdminTrainerSummary exposes a trainer or admin account in the Admin directory.

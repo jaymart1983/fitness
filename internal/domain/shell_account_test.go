@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/jaymart1983/modular-web-app-platform/pkg/auth"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/auth"
 )
 
 func devLoginCookie(t *testing.T, authSvc *auth.Service, email, displayName, role string) (*http.Cookie, *auth.User) {
