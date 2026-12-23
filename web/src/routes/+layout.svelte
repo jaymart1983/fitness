@@ -2,8 +2,11 @@
   import '../app.css';
   import type { Snippet } from 'svelte';
   import { page } from '$app/stores';
-  import { apiFetch } from '$lib/mwap/api.js';
+  import { apiFetch, buildSsoLaunchHref } from '$lib/mwap/api.js';
   import { createStreamHub } from '$lib/mwap/stream.js';
+  import { themeStore } from '$lib/mwap/theme.svelte.js';
+  import AppSwitcher from '$lib/mwap/components/AppSwitcher.svelte';
+  import SignInCard from '$lib/mwap/components/SignInCard.svelte';
   import VideoCallOverlay from '$lib/mwap/components/VideoCallOverlay.svelte';
   import { scopeStore } from '$lib/fitness/scope.svelte.js';
 
@@ -178,6 +181,7 @@
   }
 
   $effect(() => {
+    const cleanupTheme = themeStore.init();
     void scopeStore.refresh();
     const hub = createStreamHub();
     const unsub = hub.subscribe((ev) => {
@@ -186,6 +190,7 @@
       }
     });
     return () => {
+      cleanupTheme();
       unsub();
       hub.close();
     };
@@ -197,16 +202,13 @@
     <p class="muted">Loading Fitness…</p>
   </div>
 {:else if !scopeStore.authenticated || !scopeStore.me}
-  <div class="auth-center">
-    <section class="mwap-card auth-card stack">
-      <h1 style="margin:0;">Fitness</h1>
-      <p class="muted" style="margin:0;">
-        Sign in with Google to access your coaching studio, workout library, AI equipment profile,
-        omnichannel messaging, and live video sessions.
-      </p>
-      <a href="/auth/google/start" class="mwap-btn mwap-btn-primary">Sign in with Google</a>
-    </section>
-  </div>
+  <SignInCard
+    appName="Fitness"
+    logoSrc=""
+    tagline="Sign in with your allowlisted Google account."
+    nextPath={$page.url.pathname + $page.url.search}
+    onDevSignedIn={() => void scopeStore.refresh()}
+  />
 {:else}
   <div class="shell">
     <header class="topbar mwap-card">
@@ -247,6 +249,9 @@
 
         <div class="topbar-right">
           <div class="global-actions">
+            {#if scopeStore.isAdmin && scopeStore.ssoEnabled && scopeStore.ssoApps.length > 0}
+              <AppSwitcher apps={scopeStore.ssoApps} currentSlug="fitness" label="Apps" align="right" />
+            {/if}
             {#if !scopeStore.isTrainer && !scopeStore.isSupport}
               <button type="button" class="mwap-btn mwap-btn-primary" onclick={triggerVideoCall}>
                 Call Trainer
@@ -313,6 +318,21 @@
                   >
                     {scopeStore.isTrainer ? 'Preview Client UI' : 'Exit Client Preview'}
                   </button>
+                {/if}
+                {#if scopeStore.isAdmin && scopeStore.ssoEnabled && scopeStore.ssoApps.length > 0}
+                  <div class="profile-apps-divider stack" role="group" aria-label="Switch app">
+                    <span class="section-title">Switch App</span>
+                    {#each scopeStore.ssoApps.filter((a) => a.slug.toLowerCase() !== 'fitness') as app (app.slug)}
+                      <a
+                        href={buildSsoLaunchHref(app.slug)}
+                        class="mwap-btn compact-btn"
+                        role="menuitem"
+                        onclick={closeMenus}
+                      >
+                        {app.name || app.slug}
+                      </a>
+                    {/each}
+                  </div>
                 {/if}
               </div>
             {/if}
@@ -576,11 +596,6 @@
     justify-content: center;
     padding: 1.5rem;
   }
-  .auth-card {
-    max-width: 440px;
-    width: 100%;
-    text-align: center;
-  }
   .shell {
     max-width: 1440px;
     margin: 0 auto;
@@ -635,6 +650,11 @@
     z-index: 40;
     gap: 0.5rem;
     padding: 0.8rem;
+  }
+  .profile-apps-divider {
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--border-subtle);
+    gap: 0.35rem;
   }
   .avatar-link {
     position: relative;

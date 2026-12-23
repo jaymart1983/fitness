@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jaymart1983/modular-web-app-platform/pkg/auth"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/auth"
 )
 
 // Canonical Fitness RBAC roles.

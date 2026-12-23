@@ -49,10 +49,48 @@ export interface SessionUser {
 	role: 'admin' | 'member';
 }
 
+export interface SSOApp {
+	slug: string;
+	name: string;
+	origin: string;
+}
+
+export interface AuthConfigResponse {
+	app_slug: string;
+	app_name: string;
+	dev_login: boolean;
+	turnstile_enabled: boolean;
+	turnstile_site_key: string;
+	sso_enabled: boolean;
+}
+
 export interface MeResponse {
 	authenticated: boolean;
 	app_slug: string;
 	app_name: string;
 	dev_login: boolean;
+	turnstile_enabled?: boolean;
+	turnstile_site_key?: string;
+	sso_enabled?: boolean;
+	sso_apps?: SSOApp[];
+	sso_targets?: string[];
 	user?: SessionUser;
+}
+
+export function buildGoogleStartHref(nextPath = '/', turnstileToken = ''): string {
+	const params = new URLSearchParams();
+	params.set('next', nextPath || '/');
+	if (turnstileToken) {
+		params.set('cf_turnstile_response', turnstileToken);
+	}
+	return `/auth/google/start?${params.toString()}`;
+}
+
+export function buildSsoLaunchHref(appSlug: string, nextPath = '/'): string {
+	const params = new URLSearchParams();
+	params.set('app', appSlug);
+	if (nextPath && nextPath !== '/') {
+		params.set('next', nextPath);
+	}
+	return `/auth/sso/launch?${params.toString()}`;
 }

@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jaymart1983/modular-web-app-platform/pkg/auth"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/chat"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/notify"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/auth"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/chat"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/notify"
 )
 
 const (

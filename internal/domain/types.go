@@ -4,15 +4,15 @@ import (
 	"log/slog"
 	"time"
 
-	"github.com/jaymart1983/modular-web-app-platform/pkg/auth"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/chat"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/comms"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/config"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/jobs"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/mcp"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/media"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/notify"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/rtc"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/auth"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/chat"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/comms"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/config"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/jobs"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/mcp"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/media"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/notify"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/rtc"
 )
 
 // Dependencies bundles the platform services wired into the Fitness domain.

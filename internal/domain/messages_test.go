@@ -10,8 +10,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jaymart1983/modular-web-app-platform/pkg/auth"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/comms"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/auth"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/comms"
 )
 
 type spyCommsProvider struct {

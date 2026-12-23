@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jaymart1983/modular-web-app-platform/pkg/auth"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/auth"
 )
 
 // WorkoutView enriches a stored Workout with global catalog metadata, author status,

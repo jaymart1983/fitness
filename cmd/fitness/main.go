@@ -8,19 +8,19 @@ import (
 
 	"github.com/jaymart1983/fitness/internal/domain"
 	"github.com/jaymart1983/fitness/web"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/aithread"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/auth"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/chat"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/comms"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/config"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/db"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/jobs"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/mcp"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/media"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/notify"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/rtc"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/server"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/sse"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/aithread"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/auth"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/chat"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/comms"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/config"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/db"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/jobs"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/mcp"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/media"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/notify"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/rtc"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/server"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/sse"
 )
 
 func main() {
@@ -54,7 +54,8 @@ func main() {
 	mcpSrv := mcp.NewServer(cfg, mcpStore, authSvc, authStore)
 
 	mux := http.NewServeMux()
-	authSvc.RegisterRoutes(mux)
+	authMux := http.NewServeMux()
+	authSvc.RegisterRoutes(authMux)
 	mcpSrv.RegisterRoutes(mux)
 
 	broker := sse.NewBroker()
@@ -90,7 +91,7 @@ func main() {
 	rtcSvc.RegisterRoutes(mux, authSvc)
 
 	// Register Fitness domain routes, AI workflows, reminder jobs, and MCP tools.
-	domain.Register(mux, domain.Dependencies{
+	svc := domain.Register(mux, domain.Dependencies{
 		Config:    cfg,
 		Auth:      authSvc,
 		MCP:       mcpSrv,
@@ -102,6 +103,7 @@ func main() {
 		Scheduler: sched,
 		Logger:    logger,
 	})
+	svc.MountProtectedAuthRoutes(mux, authMux)
 
 	sched.Start(ctx)
 

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jaymart1983/modular-web-app-platform/pkg/auth"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/comms"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/auth"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/comms"
 )
 
 func (s *Service) registerShellRoutes(mux *http.ServeMux) {
@@ -66,12 +66,16 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 			commsProviders = s.deps.Comms.ProviderStatus()
 		}
 
+		ssoEnabled, ssoApps := s.householdSSOAppsFor(u, prof)
+
 		writeJSON(w, http.StatusOK, map[string]any{
 			"app":               "Fitness",
 			"slug":              "fitness",
 			"profile":           prof,
 			"capabilities":      capabilitiesForRole(prof.Role),
 			"can_preview_roles": isAdminProfile(prof) || isBootstrapAdminUser(u),
+			"sso_enabled":       ssoEnabled,
+			"sso_apps":          ssoApps,
 			"workout_count":     workoutCount,
 			"program_count":     programCount,
 			"session_count":     sessionCount,
