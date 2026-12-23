@@ -1,8 +1,8 @@
 // Package domain implements the Fitness coaching application domain:
-// multi-trainer & multi-client ownership + sharing, workout library & multi-clip video studio,
-// training programs & schedule, zero-typing AI equipment scanning, form check evaluation,
-// trainer AI copilot (draft-and-approve + per-client auto-reply), two-way SMS/Email reminders,
-// live WebRTC call hooks, and MCP tools.
+// global shell, profiles/groups/unlinked clients, omnichannel messages,
+// reverse-chronological programs, calendar schedule & active workout mode,
+// global/private workout library, global/override equipment catalog + AI intake,
+// form checks, live WebRTC call hooks, and MCP tools.
 package domain
 
 import (
@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -21,184 +22,48 @@ import (
 	"github.com/jaymart1983/modular-web-app-platform/pkg/auth"
 	"github.com/jaymart1983/modular-web-app-platform/pkg/chat"
 	"github.com/jaymart1983/modular-web-app-platform/pkg/comms"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/config"
 	"github.com/jaymart1983/modular-web-app-platform/pkg/jobs"
 	"github.com/jaymart1983/modular-web-app-platform/pkg/mcp"
-	"github.com/jaymart1983/modular-web-app-platform/pkg/media"
 	"github.com/jaymart1983/modular-web-app-platform/pkg/notify"
 	"github.com/jaymart1983/modular-web-app-platform/pkg/rtc"
 )
 
-// Dependencies bundles the platform services wired into the Fitness domain.
-type Dependencies struct {
-	Config    *config.Config
-	Auth      *auth.Service
-	MCP       *mcp.Server
-	Media     *media.Store
-	Chat      *chat.Service
-	Comms     *comms.Service
-	RTC       *rtc.Service
-	Notify    *notify.Service
-	Scheduler *jobs.Scheduler
-	Logger    *slog.Logger
-}
-
-// Profile holds trainer/client role, contact info, ownership, sharing, status, and AI settings.
-type Profile struct {
-	UserID               string    `json:"user_id"`
-	Email                string    `json:"email"`
-	DisplayName          string    `json:"display_name"`
-	Role                 string    `json:"role"` // "trainer" | "client"
-	PhoneNumber          string    `json:"phone_number"`
-	TrainerID            string    `json:"trainer_id,omitempty"`
-	SharedWithTrainerIDs []string  `json:"shared_with_trainer_ids,omitempty"`
-	StatusBadge          string    `json:"status_badge"` // "On Track", "Needs Check-In", "Form Review", "Paused"
-	StatusNote           string    `json:"status_note,omitempty"`
-	AvailableForCalls    bool      `json:"available_for_calls"`
-	AIAutoReply          bool      `json:"ai_auto_reply"`
-	PreferredChannels    []string  `json:"preferred_channels"`
-	Goals                string    `json:"goals,omitempty"`
-	Notes                string    `json:"notes,omitempty"`
-	UpdatedAt            time.Time `json:"updated_at"`
-}
-
-// ClientRosterEntry is the trainer-facing summary card for a client in the right-hand roster.
-type ClientRosterEntry struct {
-	UserID               string   `json:"user_id"`
-	DisplayName          string   `json:"display_name"`
-	Email                string   `json:"email,omitempty"`
-	PhoneNumber          string   `json:"phone_number,omitempty"`
-	TrainerID            string   `json:"trainer_id"`
-	TrainerName          string   `json:"trainer_name"`
-	SharedWithTrainerIDs []string `json:"shared_with_trainer_ids,omitempty"`
-	StatusBadge          string   `json:"status_badge"`
-	StatusNote           string   `json:"status_note"`
-	Goals                string   `json:"goals,omitempty"`
-	AIAutoReply          bool     `json:"ai_auto_reply"`
-	CanAccess            bool     `json:"can_access"`
-	IsOwner              bool     `json:"is_owner"`
-	RoomID               string   `json:"room_id,omitempty"`
-	EquipmentCount       int      `json:"equipment_count"`
-	PendingChecks        int      `json:"pending_checks"`
-	UpcomingSessions     int      `json:"upcoming_sessions"`
-}
-
-// NotificationItem represents an actionable client alert in the trainer's top-bar bell dropdown.
-type NotificationItem struct {
-	ID         string    `json:"id"`
-	Kind       string    `json:"kind"` // "message" | "form_check"
-	ClientID   string    `json:"client_id"`
-	ClientName string    `json:"client_name"`
-	RoomID     string    `json:"room_id,omitempty"`
-	Title      string    `json:"title"`
-	Snippet    string    `json:"snippet"`
-	Channel    string    `json:"channel,omitempty"`
-	LinkURL    string    `json:"link_url"`
-	CreatedAt  time.Time `json:"created_at"`
-}
-
-// Workout represents an item in the trainer's reusable workout library.
-type Workout struct {
-	ID                string         `json:"id"`
-	TrainerID         string         `json:"trainer_id"`
-	Title             string         `json:"title"`
-	Description       string         `json:"description"`
-	Category          string         `json:"category"`
-	Difficulty        string         `json:"difficulty"`
-	CoachingCues      []string       `json:"coaching_cues"`
-	RequiredEquipment []string       `json:"required_equipment"`
-	VideoAssetID      string         `json:"video_asset_id,omitempty"`
-	ThumbnailAssetID  string         `json:"thumbnail_asset_id,omitempty"`
-	EditProjectJSON   map[string]any `json:"edit_project_json,omitempty"`
-	CreatedAt         time.Time      `json:"created_at"`
-}
-
-// Program represents a multi-week training plan assigned to a client.
-type Program struct {
-	ID        string    `json:"id"`
-	TrainerID string    `json:"trainer_id"`
-	ClientID  string    `json:"client_id"`
-	Name      string    `json:"name"`
-	Goal      string    `json:"goal"`
-	Weeks     int       `json:"weeks"`
-	Active    bool      `json:"active"`
-	CreatedAt time.Time `json:"created_at"`
-}
-
-// ScheduledSession represents a workout scheduled on a client's calendar.
-type ScheduledSession struct {
-	ID                string     `json:"id"`
-	ProgramID         string     `json:"program_id,omitempty"`
-	ClientID          string     `json:"client_id"`
-	TrainerID         string     `json:"trainer_id"`
-	WorkoutID         string     `json:"workout_id,omitempty"`
-	WorkoutTitle      string     `json:"workout_title"`
-	ScheduledDate     string     `json:"scheduled_date"` // YYYY-MM-DD
-	SetsReps          string     `json:"sets_reps"`
-	Notes             string     `json:"notes"`
-	Completed         bool       `json:"completed"`
-	CompletedAt       *time.Time `json:"completed_at,omitempty"`
-	FormCheckMediaIDs []string   `json:"form_check_media_ids,omitempty"`
-	CreatedAt         time.Time  `json:"created_at"`
-}
-
-// EquipmentItem represents a piece of gym/home equipment available to a client.
-type EquipmentItem struct {
-	ID           string    `json:"id"`
-	ClientID     string    `json:"client_id"`
-	Name         string    `json:"name"`
-	Category     string    `json:"category"`
-	Details      string    `json:"details"`
-	PhotoAssetID string    `json:"photo_asset_id,omitempty"`
-	DetectedByAI bool      `json:"detected_by_ai"`
-	Confirmed    bool      `json:"confirmed"`
-	CreatedAt    time.Time `json:"created_at"`
-}
-
-// FormCheck represents a client-uploaded photo/video evaluated by AI and the trainer.
-type FormCheck struct {
-	ID              string     `json:"id"`
-	ClientID        string     `json:"client_id"`
-	TrainerID       string     `json:"trainer_id"`
-	WorkoutID       string     `json:"workout_id,omitempty"`
-	WorkoutTitle    string     `json:"workout_title"`
-	SessionID       string     `json:"session_id,omitempty"`
-	MediaAssetID    string     `json:"media_asset_id"`
-	ClientNotes     string     `json:"client_notes"`
-	AIEvaluation    string     `json:"ai_evaluation"`
-	TrainerFeedback string     `json:"trainer_feedback"`
-	Status          string     `json:"status"` // "pending" | "reviewed"
-	CreatedAt       time.Time  `json:"created_at"`
-	ReviewedAt      *time.Time `json:"reviewed_at,omitempty"`
-}
-
-// Reminder represents a recurring or scheduled SMS/Email/Push reminder built by the trainer.
-type Reminder struct {
-	ID           string     `json:"id"`
-	TrainerID    string     `json:"trainer_id"`
-	ClientID     string     `json:"client_id"`
-	Kind         string     `json:"kind"` // "session" | "hydration" | "nutrition" | "checkin"
-	Title        string     `json:"title"`
-	Message      string     `json:"message"`
-	ScheduleTime string     `json:"schedule_time"` // HH:MM
-	DaysOfWeek   []string   `json:"days_of_week"`
-	Channels     []string   `json:"channels"` // "sms", "email", "push"
-	Active       bool       `json:"active"`
-	LastSentAt   *time.Time `json:"last_sent_at,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
-}
-
 // Service owns the Fitness domain state and integrates with platform modules.
+// All Issue #1-#7 collections are pre-initialized here so feature files can
+// operate independently without editing domain.go.
 type Service struct {
 	deps   Dependencies
 	gemini *GeminiClient
 
-	mu        sync.RWMutex
-	profiles  map[string]*Profile
-	workouts  map[string]*Workout
-	programs  map[string]*Program
-	sessions  map[string]*ScheduledSession
-	equipment map[string]*EquipmentItem
+	mu sync.RWMutex
+
+	// Issue #1: Profiles, Groups, Login History
+	profiles     map[string]*Profile
+	groups       map[string]*ClientGroup
+	loginHistory map[string][]*LoginHistoryEntry
+
+	// Issue #3: Omnichannel Messaging
+	messageThreads    map[string]*MessageThread
+	messages          map[string][]*Message
+	scheduledMessages map[string]*ScheduledMessage
+
+	// Issue #4: Programs & Reverse-Chronological Entries
+	programs       map[string]*Program
+	programEntries map[string][]*ProgramEntry
+
+	// Issue #5: Scheduled Sessions & Workout Logs
+	sessions    map[string]*ScheduledSession
+	sessionLogs map[string][]*SessionWorkoutLog
+
+	// Issue #6: Workout Library
+	workouts map[string]*Workout
+
+	// Issue #7: Equipment Inventory, Global/Override Catalog & AI Intake Queue
+	equipment        map[string]*EquipmentItem
+	equipmentCatalog map[string]*EquipmentCatalogItem
+	equipmentIntake  map[string]*EquipmentIntakeItem
+
+	// Legacy / Shared: Form Checks & Reminders
 	formCheck map[string]*FormCheck
 	reminders map[string]*Reminder
 }
@@ -215,19 +80,33 @@ func Register(mux *http.ServeMux, deps Dependencies) *Service {
 		model = deps.Config.GeminiModel
 	}
 	svc := &Service{
-		deps:      deps,
-		gemini:    NewGeminiClient(apiKey, model),
-		profiles:  make(map[string]*Profile),
-		workouts:  make(map[string]*Workout),
-		programs:  make(map[string]*Program),
-		sessions:  make(map[string]*ScheduledSession),
-		equipment: make(map[string]*EquipmentItem),
-		formCheck: make(map[string]*FormCheck),
-		reminders: make(map[string]*Reminder),
+		deps:              deps,
+		gemini:            NewGeminiClient(apiKey, model),
+		profiles:          make(map[string]*Profile),
+		groups:            make(map[string]*ClientGroup),
+		loginHistory:      make(map[string][]*LoginHistoryEntry),
+		messageThreads:    make(map[string]*MessageThread),
+		messages:          make(map[string][]*Message),
+		scheduledMessages: make(map[string]*ScheduledMessage),
+		programs:          make(map[string]*Program),
+		programEntries:    make(map[string][]*ProgramEntry),
+		sessions:          make(map[string]*ScheduledSession),
+		sessionLogs:       make(map[string][]*SessionWorkoutLog),
+		workouts:          make(map[string]*Workout),
+		equipment:         make(map[string]*EquipmentItem),
+		equipmentCatalog:  make(map[string]*EquipmentCatalogItem),
+		equipmentIntake:   make(map[string]*EquipmentIntakeItem),
+		formCheck:         make(map[string]*FormCheck),
+		reminders:         make(map[string]*Reminder),
 	}
 	svc.seedStarterLibrary()
 	svc.wirePlatformHooks()
-	svc.registerHTTPRoutes(mux)
+	svc.registerShellRoutes(mux)
+	svc.registerWorkoutRoutes(mux)
+	svc.registerProgramRoutes(mux)
+	svc.registerScheduleRoutes(mux)
+	svc.registerEquipmentRoutes(mux)
+	svc.registerMessageRoutes(mux)
 	svc.registerMCPTools()
 	return svc
 }
@@ -253,6 +132,12 @@ func (s *Service) seedStarterLibrary() {
 			Description:       "Lower-body strength staple emphasizing upright torso and deep hip mobility.",
 			Category:          "Lower Body",
 			Difficulty:        "beginner",
+			Visibility:        "global",
+			DefaultSets:       3,
+			DefaultReps:       10,
+			DefaultWeight:     35,
+			WeightUnit:        "lb",
+			AssignAllClients:  true,
 			CoachingCues:      []string{"Hold dumbbell tight to chest", "Drive knees out over toes", "Control 3-second eccentric"},
 			RequiredEquipment: []string{"Dumbbell", "Kettlebell"},
 			CreatedAt:         now,
@@ -264,6 +149,12 @@ func (s *Service) seedStarterLibrary() {
 			Description:       "Posterior chain hinge targeting hamstrings and glutes.",
 			Category:          "Posterior Chain",
 			Difficulty:        "intermediate",
+			Visibility:        "global",
+			DefaultSets:       3,
+			DefaultReps:       10,
+			DefaultWeight:     40,
+			WeightUnit:        "lb",
+			AssignAllClients:  true,
 			CoachingCues:      []string{"Soft knee unlock", "Push hips straight back", "Keep dumbbells shaving thighs"},
 			RequiredEquipment: []string{"Dumbbells"},
 			CreatedAt:         now,
@@ -275,6 +166,12 @@ func (s *Service) seedStarterLibrary() {
 			Description:       "Upper chest and shoulder pressing strength.",
 			Category:          "Upper Push",
 			Difficulty:        "intermediate",
+			Visibility:        "global",
+			DefaultSets:       3,
+			DefaultReps:       8,
+			DefaultWeight:     30,
+			WeightUnit:        "lb",
+			AssignAllClients:  true,
 			CoachingCues:      []string{"Set bench to 30 degrees", "Tuck elbows ~45 degrees", "Pause 1s at bottom"},
 			RequiredEquipment: []string{"Dumbbells", "Adjustable Bench"},
 			CreatedAt:         now,
@@ -286,6 +183,12 @@ func (s *Service) seedStarterLibrary() {
 			Description:       "Bodyweight upper push requiring zero gym equipment.",
 			Category:          "Upper Push",
 			Difficulty:        "beginner",
+			Visibility:        "global",
+			DefaultSets:       3,
+			DefaultReps:       12,
+			DefaultWeight:     0,
+			WeightUnit:        "lb",
+			AssignAllClients:  true,
 			CoachingCues:      []string{"Brace core in straight line", "3-second descent", "Full lockout at top"},
 			RequiredEquipment: []string{},
 			CreatedAt:         now,
@@ -295,26 +198,48 @@ func (s *Service) seedStarterLibrary() {
 		w := starters[i]
 		s.workouts[w.ID] = &w
 	}
+
+	// Preload generic global equipment catalog items (Issue #7 baseline).
+	genericEquip := []EquipmentCatalogItem{
+		{ID: "eqcat-dumbbells", Scope: "global", Name: "Dumbbells", Category: "Free Weights", Description: "Fixed or adjustable dumbbells for unilateral and bilateral resistance training.", CreatedAt: now, UpdatedAt: now},
+		{ID: "eqcat-kettlebell", Scope: "global", Name: "Kettlebell", Category: "Free Weights", Description: "Cast-iron or competition kettlebell for ballistic and strength movements.", CreatedAt: now, UpdatedAt: now},
+		{ID: "eqcat-barbell", Scope: "global", Name: "Barbell & Plates", Category: "Free Weights", Description: "Standard Olympic barbell with weight plates.", CreatedAt: now, UpdatedAt: now},
+		{ID: "eqcat-bench", Scope: "global", Name: "Adjustable Bench", Category: "Benches & Racks", Description: "Flat/incline/decline weight bench.", CreatedAt: now, UpdatedAt: now},
+		{ID: "eqcat-jump-rope", Scope: "global", Name: "Jump Rope", Category: "Cardio", Description: "Speed or beaded jump rope for conditioning.", CreatedAt: now, UpdatedAt: now},
+		{ID: "eqcat-mat", Scope: "global", Name: "Exercise Mat", Category: "Mobility", Description: "Cushioned floor mat for core work and stretching.", CreatedAt: now, UpdatedAt: now},
+	}
+	for i := range genericEquip {
+		item := genericEquip[i]
+		s.equipmentCatalog[item.ID] = &item
+	}
 }
 
+// ensureProfile loads or creates a Profile for an authenticated user.
+// If a trainer pre-added a client by matching email (or phone), the new user
+// is automatically linked and assigned to that trainer. Otherwise, newly
+// registered clients start as unlinked (looking for a trainer).
 func (s *Service) ensureProfile(u *auth.User) *Profile {
+	return s.ensureProfileWithRequest(u, nil)
+}
+
+func (s *Service) ensureProfileWithRequest(u *auth.User, r *http.Request) *Profile {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	if p, ok := s.profiles[u.ID]; ok {
-		return cloneProfile(p)
+		s.recordLoginLocked(u.ID, r)
+		return s.cloneProfileWithLoginsLocked(p)
 	}
-	// If a trainer pre-created a client record by email before the client's first Google sign-in,
-	// link that record to the authenticated user ID seamlessly.
+
 	lowerEmail := strings.ToLower(strings.TrimSpace(u.Email))
+
+	// Auto-Assignment: if a trainer pre-added a client record by email before the client's
+	// first Google sign-in (even without clicking an invite link), link that record seamlessly.
 	for oldID, existing := range s.profiles {
-		if existing.Role == "client" && existing.Email != "" && strings.ToLower(existing.Email) == lowerEmail && oldID != u.ID {
-			existing.UserID = u.ID
-			if u.DisplayName != "" {
-				existing.DisplayName = u.DisplayName
-			}
-			delete(s.profiles, oldID)
-			s.profiles[u.ID] = existing
-			return cloneProfile(existing)
+		if existing.Role == "client" && oldID != u.ID && lowerEmail != "" && strings.ToLower(existing.Email) == lowerEmail {
+			s.rekeyInvitedClientLocked(oldID, u, existing)
+			s.recordLoginLocked(u.ID, r)
+			return s.cloneProfileWithLoginsLocked(existing)
 		}
 	}
 
@@ -326,12 +251,21 @@ func (s *Service) ensureProfile(u *auth.User) *Profile {
 	if name == "" {
 		name = u.Email
 	}
+
+	trainerID := ""
+	unlinked := false
+	if role == "client" {
+		// Newly registered client who did not match any trainer's pre-added email/phone.
+		unlinked = true
+	}
+
 	p := &Profile{
 		UserID:            u.ID,
 		Email:             lowerEmail,
 		DisplayName:       name,
 		Role:              role,
-		TrainerID:         "trainer-default",
+		TrainerID:         trainerID,
+		Unlinked:          unlinked,
 		StatusBadge:       "On Track",
 		AvailableForCalls: true,
 		AIAutoReply:       false,
@@ -339,17 +273,138 @@ func (s *Service) ensureProfile(u *auth.User) *Profile {
 		UpdatedAt:         time.Now().UTC(),
 	}
 	s.profiles[u.ID] = p
+	s.recordLoginLocked(u.ID, r)
+	snap := s.cloneProfileWithLoginsLocked(p)
 
 	if role == "client" && s.deps.Chat != nil {
+		roomTrainer := trainerID
+		if roomTrainer == "" {
+			roomTrainer = "trainer-default"
+		}
 		s.deps.Chat.EnsureRoom(
 			fmt.Sprintf("Coaching: %s", name),
 			"coaching",
 			u.ID,
-			[]string{"trainer-default", u.ID},
+			[]string{roomTrainer, u.ID},
 			map[string]any{"client_id": u.ID},
 		)
 	}
-	return cloneProfile(p)
+	return snap
+}
+
+// rekeyInvitedClientLocked transfers a pre-added invite profile (oldID) to the real authenticated user ID.
+func (s *Service) rekeyInvitedClientLocked(oldID string, u *auth.User, existing *Profile) {
+	existing.UserID = u.ID
+	if u.DisplayName != "" {
+		existing.DisplayName = u.DisplayName
+	}
+	if u.Email != "" && existing.Email == "" {
+		existing.Email = strings.ToLower(strings.TrimSpace(u.Email))
+	}
+	existing.Unlinked = false
+	existing.UpdatedAt = time.Now().UTC()
+	delete(s.profiles, oldID)
+	s.profiles[u.ID] = existing
+
+	// Update any manual group membership referencing oldID.
+	for _, g := range s.groups {
+		for i, cid := range g.ClientIDs {
+			if cid == oldID {
+				g.ClientIDs[i] = u.ID
+			}
+		}
+	}
+}
+
+// autoAssignByPhoneLocked checks whether an unlinked client's phone number matches a trainer's
+// pre-added client invite and automatically assigns the client to that trainer.
+func (s *Service) autoAssignByPhoneLocked(p *Profile) bool {
+	if p == nil || p.Role != "client" || !p.Unlinked || p.PhoneNumber == "" {
+		return false
+	}
+	normPhone := normalizePhone(p.PhoneNumber)
+	if normPhone == "" {
+		return false
+	}
+	for inviteID, existing := range s.profiles {
+		if inviteID == p.UserID || existing.Role != "client" || existing.TrainerID == "" {
+			continue
+		}
+		if !strings.HasPrefix(inviteID, "cli-") && !strings.HasPrefix(inviteID, "inv-") {
+			continue
+		}
+		if existing.PhoneNumber != "" && normalizePhone(existing.PhoneNumber) == normPhone {
+			p.TrainerID = existing.TrainerID
+			p.InvitedByTrainerID = existing.TrainerID
+			p.Unlinked = false
+			if p.Goals == "" && existing.Goals != "" {
+				p.Goals = existing.Goals
+			}
+			if p.StatusNote == "" && existing.StatusNote != "" {
+				p.StatusNote = existing.StatusNote
+			}
+			// Re-map any groups pointing to the placeholder invite ID.
+			for _, g := range s.groups {
+				for i, cid := range g.ClientIDs {
+					if cid == inviteID {
+						g.ClientIDs[i] = p.UserID
+					}
+				}
+			}
+			delete(s.profiles, inviteID)
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) recordLoginLocked(userID string, r *http.Request) {
+	if userID == "" {
+		return
+	}
+	now := time.Now().UTC()
+	hist := s.loginHistory[userID]
+	if len(hist) > 0 && now.Sub(hist[0].LoggedInAt) < 5*time.Minute {
+		return
+	}
+	ip := "127.0.0.1"
+	ua := "Fitness Web App"
+	if r != nil {
+		if fwd := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); fwd != "" {
+			ip = strings.TrimSpace(strings.Split(fwd, ",")[0])
+		} else if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil && host != "" {
+			ip = host
+		} else if r.RemoteAddr != "" {
+			ip = r.RemoteAddr
+		}
+		if agent := strings.TrimSpace(r.Header.Get("User-Agent")); agent != "" {
+			ua = agent
+		}
+	}
+	entry := &LoginHistoryEntry{
+		ID:         "log-" + newID()[:12],
+		UserID:     userID,
+		Provider:   "google",
+		IPAddress:  ip,
+		UserAgent:  ua,
+		LoggedInAt: now,
+	}
+	s.loginHistory[userID] = append([]*LoginHistoryEntry{entry}, hist...)
+	if len(s.loginHistory[userID]) > 25 {
+		s.loginHistory[userID] = s.loginHistory[userID][:25]
+	}
+}
+
+func (s *Service) cloneProfileWithLoginsLocked(p *Profile) *Profile {
+	cp := cloneProfile(p)
+	hist := s.loginHistory[p.UserID]
+	if len(hist) > 0 {
+		cp.LoginHistory = make([]LoginHistoryEntry, 0, len(hist))
+		for _, h := range hist {
+			cp.LoginHistory = append(cp.LoginHistory, *h)
+		}
+	}
+	return cp
 }
 
 // canAccessClient checks multi-trainer ownership and explicit sharing rules:
@@ -390,7 +445,7 @@ func (s *Service) accessibleClientIDs(actor *Profile) map[string]bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, p := range s.profiles {
-		if p.Role != "client" {
+		if p.Role != "client" || p.Unlinked {
 			continue
 		}
 		if p.TrainerID == actor.UserID || slices.Contains(p.SharedWithTrainerIDs, actor.UserID) {
@@ -398,6 +453,91 @@ func (s *Service) accessibleClientIDs(actor *Profile) map[string]bool {
 		}
 	}
 	return out
+}
+
+// deriveAutoGymGroupsLocked builds Automatic Gym Groups from assigned clients who share
+// the same non-empty preferred_gym_name.
+func (s *Service) deriveAutoGymGroupsLocked(trainer *Profile) []ClientGroup {
+	if trainer == nil || trainer.Role != "trainer" {
+		return []ClientGroup{}
+	}
+	byGym := make(map[string][]string)
+	gymLabel := make(map[string]string)
+	for _, p := range s.profiles {
+		if p.Role != "client" || p.Unlinked {
+			continue
+		}
+		if p.TrainerID != trainer.UserID && !slices.Contains(p.SharedWithTrainerIDs, trainer.UserID) {
+			continue
+		}
+		gym := strings.TrimSpace(p.PreferredGymName)
+		if gym == "" {
+			continue
+		}
+		key := strings.ToLower(gym)
+		byGym[key] = append(byGym[key], p.UserID)
+		if _, exists := gymLabel[key]; !exists {
+			gymLabel[key] = gym
+		}
+	}
+
+	out := make([]ClientGroup, 0, len(byGym))
+	for key, members := range byGym {
+		slices.Sort(members)
+		out = append(out, ClientGroup{
+			ID:        "gym:" + key,
+			TrainerID: trainer.UserID,
+			Name:      gymLabel[key],
+			Kind:      "gym",
+			GymName:   gymLabel[key],
+			ClientIDs: members,
+		})
+	}
+	slices.SortFunc(out, func(a, b ClientGroup) int { return strings.Compare(a.Name, b.Name) })
+	return out
+}
+
+// resolveScopeClientIDs resolves optional ?client_id= or ?group_id= filters against the actor's
+// accessible clients. Shared by all Wave 2 feature files.
+func (s *Service) resolveScopeClientIDs(actor *Profile, clientID, groupID string) (map[string]bool, int, string) {
+	clientID = strings.TrimSpace(clientID)
+	groupID = strings.TrimSpace(groupID)
+	if clientID != "" {
+		if !s.canAccessClient(actor, clientID) {
+			return nil, http.StatusForbidden, "forbidden: client not accessible"
+		}
+		return map[string]bool{clientID: true}, http.StatusOK, ""
+	}
+	allowed := s.accessibleClientIDs(actor)
+	if groupID == "" || actor.Role != "trainer" {
+		return allowed, http.StatusOK, ""
+	}
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	scoped := make(map[string]bool)
+	if strings.HasPrefix(groupID, "gym:") {
+		for _, g := range s.deriveAutoGymGroupsLocked(actor) {
+			if g.ID == groupID {
+				for _, cid := range g.ClientIDs {
+					if allowed[cid] {
+						scoped[cid] = true
+					}
+				}
+				return scoped, http.StatusOK, ""
+			}
+		}
+		return scoped, http.StatusOK, ""
+	}
+	if g, ok := s.groups[groupID]; ok && g.TrainerID == actor.UserID {
+		for _, cid := range g.ClientIDs {
+			if allowed[cid] {
+				scoped[cid] = true
+			}
+		}
+		return scoped, http.StatusOK, ""
+	}
+	return nil, http.StatusNotFound, "group not found"
 }
 
 func (s *Service) wirePlatformHooks() {
@@ -504,7 +644,7 @@ func (s *Service) wirePlatformHooks() {
 				UserID:  call.CalleeID,
 				Title:   fmt.Sprintf("Live Video Call from %s", call.CallerName),
 				Body:    call.Context,
-				LinkURL: "/chat",
+				LinkURL: "/messages",
 				Level:   "info",
 			})
 		})
@@ -538,11 +678,11 @@ func (s *Service) forwardReplyToChannel(ctx context.Context, client *Profile, ch
 	trainerID := client.TrainerID
 	switch comms.Channel(channel) {
 	case comms.ChannelSMS:
-		if client.PhoneNumber != "" {
+		if client.PhoneNumber != "" && !client.OptOutSMS {
 			_, _ = s.deps.Comms.Send(ctx, comms.OutboundMessage{Channel: comms.ChannelSMS, To: client.PhoneNumber, Body: body})
 		}
 	case comms.ChannelEmail:
-		if client.Email != "" {
+		if client.Email != "" && !client.OptOutEmail {
 			_, _ = s.deps.Comms.SendEmailAsUser(ctx, trainerID, comms.OutboundMessage{Channel: comms.ChannelEmail, To: client.Email, Subject: "Message from your Fitness Trainer", Body: body})
 		}
 	}
@@ -584,7 +724,7 @@ func (s *Service) sendReminder(ctx context.Context, rem *Reminder) {
 	for _, ch := range rem.Channels {
 		switch strings.ToLower(ch) {
 		case "sms":
-			if s.deps.Comms != nil && client.PhoneNumber != "" {
+			if s.deps.Comms != nil && client.PhoneNumber != "" && !client.OptOutSMS {
 				_, _ = s.deps.Comms.Send(ctx, comms.OutboundMessage{
 					Channel: comms.ChannelSMS,
 					To:      client.PhoneNumber,
@@ -592,7 +732,7 @@ func (s *Service) sendReminder(ctx context.Context, rem *Reminder) {
 				})
 			}
 		case "email":
-			if s.deps.Comms != nil && client.Email != "" {
+			if s.deps.Comms != nil && client.Email != "" && !client.OptOutEmail {
 				_, _ = s.deps.Comms.SendEmailAsUser(ctx, rem.TrainerID, comms.OutboundMessage{
 					Channel: comms.ChannelEmail,
 					To:      client.Email,
@@ -601,7 +741,7 @@ func (s *Service) sendReminder(ctx context.Context, rem *Reminder) {
 				})
 			}
 		case "push", "app":
-			if s.deps.Notify != nil {
+			if s.deps.Notify != nil && !client.OptOutChat {
 				s.deps.Notify.Send(ctx, notify.Notification{
 					UserID:  client.UserID,
 					Title:   rem.Title,
@@ -644,982 +784,6 @@ func normalizeEquipToken(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
 	s = strings.TrimSuffix(s, "s")
 	return s
-}
-
-func (s *Service) registerHTTPRoutes(mux *http.ServeMux) {
-	reqAuth := s.deps.Auth.RequireAuth
-
-	// Summary (optionally scoped to ?client_id=...)
-	mux.Handle("GET /api/fitness/summary", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		prof := s.ensureProfile(u)
-		clientFilter := strings.TrimSpace(r.URL.Query().Get("client_id"))
-		if clientFilter != "" && !s.canAccessClient(prof, clientFilter) {
-			http.Error(w, "forbidden: client not shared with you", http.StatusForbidden)
-			return
-		}
-		allowed := s.accessibleClientIDs(prof)
-		if clientFilter != "" {
-			allowed = map[string]bool{clientFilter: true}
-		}
-
-		s.mu.RLock()
-		workoutCount := len(s.workouts)
-		programCount := 0
-		for _, p := range s.programs {
-			if allowed[p.ClientID] {
-				programCount++
-			}
-		}
-		sessionCount := 0
-		for _, ses := range s.sessions {
-			if allowed[ses.ClientID] {
-				sessionCount++
-			}
-		}
-		equipCount := 0
-		for _, eq := range s.equipment {
-			if allowed[eq.ClientID] {
-				equipCount++
-			}
-		}
-		pendingChecks := 0
-		for _, fc := range s.formCheck {
-			if fc.Status == "pending" && allowed[fc.ClientID] {
-				pendingChecks++
-			}
-		}
-		s.mu.RUnlock()
-
-		var commsProviders map[comms.Channel]string
-		if s.deps.Comms != nil {
-			commsProviders = s.deps.Comms.ProviderStatus()
-		}
-
-		writeJSON(w, http.StatusOK, map[string]any{
-			"app":             "Fitness",
-			"slug":            "fitness",
-			"profile":         prof,
-			"workout_count":   workoutCount,
-			"program_count":   programCount,
-			"session_count":   sessionCount,
-			"equipment_count": equipCount,
-			"pending_checks":  pendingChecks,
-			"comms_providers": commsProviders,
-		})
-	})))
-
-	// Multi-Trainer Client Roster & Directory (my_clients + other_clients + trainers)
-	mux.Handle("GET /api/fitness/clients", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		me := s.ensureProfile(u)
-		if me.Role != "trainer" {
-			writeJSON(w, http.StatusOK, map[string]any{
-				"my_clients":    []ClientRosterEntry{},
-				"other_clients": []ClientRosterEntry{},
-				"trainers":      []*Profile{},
-			})
-			return
-		}
-
-		s.mu.RLock()
-		myClients := make([]ClientRosterEntry, 0)
-		otherClients := make([]ClientRosterEntry, 0)
-		trainers := make([]*Profile, 0)
-
-		for _, p := range s.profiles {
-			if p.Role == "trainer" {
-				trainers = append(trainers, cloneProfile(p))
-				continue
-			}
-			trainerName := "Trainer"
-			if tProf, ok := s.profiles[p.TrainerID]; ok {
-				trainerName = tProf.DisplayName
-			}
-			isOwner := p.TrainerID == me.UserID
-			canAccess := isOwner || slices.Contains(p.SharedWithTrainerIDs, me.UserID)
-
-			entry := ClientRosterEntry{
-				UserID:      p.UserID,
-				DisplayName: p.DisplayName,
-				TrainerID:   p.TrainerID,
-				TrainerName: trainerName,
-				StatusBadge: p.StatusBadge,
-				CanAccess:   canAccess,
-				IsOwner:     isOwner,
-			}
-			if canAccess {
-				entry.Email = p.Email
-				entry.PhoneNumber = p.PhoneNumber
-				entry.SharedWithTrainerIDs = append([]string(nil), p.SharedWithTrainerIDs...)
-				entry.StatusNote = p.StatusNote
-				entry.Goals = p.Goals
-				entry.AIAutoReply = p.AIAutoReply
-				for _, eq := range s.equipment {
-					if eq.ClientID == p.UserID {
-						entry.EquipmentCount++
-					}
-				}
-				for _, fc := range s.formCheck {
-					if fc.ClientID == p.UserID && fc.Status == "pending" {
-						entry.PendingChecks++
-					}
-				}
-				for _, ses := range s.sessions {
-					if ses.ClientID == p.UserID && !ses.Completed {
-						entry.UpcomingSessions++
-					}
-				}
-				if s.deps.Chat != nil {
-					pids := append([]string{p.TrainerID, p.UserID}, p.SharedWithTrainerIDs...)
-					room := s.deps.Chat.EnsureRoom(fmt.Sprintf("Coaching: %s", p.DisplayName), "coaching", p.UserID, pids, map[string]any{"client_id": p.UserID})
-					entry.RoomID = room.ID
-				}
-				myClients = append(myClients, entry)
-			} else {
-				otherClients = append(otherClients, entry)
-			}
-		}
-		s.mu.RUnlock()
-
-		slices.SortFunc(myClients, func(a, b ClientRosterEntry) int { return strings.Compare(a.DisplayName, b.DisplayName) })
-		slices.SortFunc(otherClients, func(a, b ClientRosterEntry) int { return strings.Compare(a.DisplayName, b.DisplayName) })
-		writeJSON(w, http.StatusOK, map[string]any{
-			"my_clients":    myClients,
-			"other_clients": otherClients,
-			"trainers":      trainers,
-		})
-	})))
-
-	// Trainer adds a new client -> auto-assigned to that trainer!
-	mux.Handle("POST /api/fitness/clients", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		me := s.ensureProfile(u)
-		if me.Role != "trainer" {
-			http.Error(w, "only trainers can add clients", http.StatusForbidden)
-			return
-		}
-		var req struct {
-			DisplayName string `json:"display_name"`
-			Email       string `json:"email"`
-			PhoneNumber string `json:"phone_number"`
-			Goals       string `json:"goals"`
-			StatusBadge string `json:"status_badge"`
-			StatusNote  string `json:"status_note"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "invalid json", http.StatusBadRequest)
-			return
-		}
-		if strings.TrimSpace(req.DisplayName) == "" {
-			http.Error(w, "display_name is required", http.StatusBadRequest)
-			return
-		}
-		badge := strings.TrimSpace(req.StatusBadge)
-		if badge == "" {
-			badge = "On Track"
-		}
-		clientID := "cli-" + newID()[:12]
-		now := time.Now().UTC()
-		prof := &Profile{
-			UserID:            clientID,
-			Email:             strings.ToLower(strings.TrimSpace(req.Email)),
-			DisplayName:       strings.TrimSpace(req.DisplayName),
-			Role:              "client",
-			PhoneNumber:       strings.TrimSpace(req.PhoneNumber),
-			TrainerID:         me.UserID, // Auto-assigned to the creating trainer!
-			StatusBadge:       badge,
-			StatusNote:        strings.TrimSpace(req.StatusNote),
-			Goals:             strings.TrimSpace(req.Goals),
-			AvailableForCalls: true,
-			AIAutoReply:       false,
-			PreferredChannels: []string{"app", "email", "sms"},
-			UpdatedAt:         now,
-		}
-		s.mu.Lock()
-		s.profiles[clientID] = prof
-		s.mu.Unlock()
-
-		var roomID string
-		if s.deps.Chat != nil {
-			room := s.deps.Chat.EnsureRoom(
-				fmt.Sprintf("Coaching: %s", prof.DisplayName),
-				"coaching",
-				clientID,
-				[]string{me.UserID, clientID},
-				map[string]any{"client_id": clientID},
-			)
-			roomID = room.ID
-		}
-		writeJSON(w, http.StatusCreated, map[string]any{
-			"client":  cloneProfile(prof),
-			"room_id": roomID,
-		})
-	})))
-
-	// Managing trainer shares or unshares a client with another trainer.
-	mux.Handle("POST /api/fitness/clients/{id}/share", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		me := s.ensureProfile(u)
-		clientID := r.PathValue("id")
-		var req struct {
-			TrainerID string `json:"trainer_id"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.TrainerID) == "" {
-			http.Error(w, "trainer_id is required", http.StatusBadRequest)
-			return
-		}
-		s.mu.Lock()
-		client, ok := s.profiles[clientID]
-		if !ok || client.Role != "client" {
-			s.mu.Unlock()
-			http.Error(w, "client not found", http.StatusNotFound)
-			return
-		}
-		if client.TrainerID != me.UserID {
-			s.mu.Unlock()
-			http.Error(w, "only the managing trainer can share this client", http.StatusForbidden)
-			return
-		}
-		if !slices.Contains(client.SharedWithTrainerIDs, req.TrainerID) {
-			client.SharedWithTrainerIDs = append(client.SharedWithTrainerIDs, req.TrainerID)
-		}
-		snap := cloneProfile(client)
-		s.mu.Unlock()
-
-		if s.deps.Chat != nil {
-			pids := append([]string{snap.TrainerID, snap.UserID}, snap.SharedWithTrainerIDs...)
-			s.deps.Chat.EnsureRoom(fmt.Sprintf("Coaching: %s", snap.DisplayName), "coaching", snap.UserID, pids, map[string]any{"client_id": snap.UserID})
-		}
-		writeJSON(w, http.StatusOK, snap)
-	})))
-
-	mux.Handle("DELETE /api/fitness/clients/{id}/share/{trainerId}", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		me := s.ensureProfile(u)
-		clientID := r.PathValue("id")
-		targetTrainer := r.PathValue("trainerId")
-		s.mu.Lock()
-		client, ok := s.profiles[clientID]
-		if !ok || client.Role != "client" {
-			s.mu.Unlock()
-			http.Error(w, "client not found", http.StatusNotFound)
-			return
-		}
-		if client.TrainerID != me.UserID {
-			s.mu.Unlock()
-			http.Error(w, "only the managing trainer can revoke sharing", http.StatusForbidden)
-			return
-		}
-		client.SharedWithTrainerIDs = slices.DeleteFunc(client.SharedWithTrainerIDs, func(id string) bool {
-			return id == targetTrainer
-		})
-		snap := cloneProfile(client)
-		s.mu.Unlock()
-		writeJSON(w, http.StatusOK, snap)
-	})))
-
-	// Global Trainer Notifications Dropdown (messages & form checks across all accessible clients)
-	mux.Handle("GET /api/fitness/notifications", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		me := s.ensureProfile(u)
-		allowed := s.accessibleClientIDs(me)
-
-		items := make([]NotificationItem, 0)
-		// 1. Recent client messages across accessible coaching rooms.
-		if s.deps.Chat != nil {
-			rooms := s.deps.Chat.ListRoomsForUser(me.UserID, me.Role == "trainer")
-			for _, rm := range rooms {
-				if rm.EntityType != "coaching" || !allowed[rm.EntityID] {
-					continue
-				}
-				msgs := s.deps.Chat.ListMessages(rm.ID, false)
-				for i := len(msgs) - 1; i >= 0; i-- {
-					m := msgs[i]
-					if m.SenderRole == "client" {
-						items = append(items, NotificationItem{
-							ID:         "msg-" + m.ID,
-							Kind:       "message",
-							ClientID:   rm.EntityID,
-							ClientName: m.SenderName,
-							RoomID:     rm.ID,
-							Title:      fmt.Sprintf("Message from %s", m.SenderName),
-							Snippet:    truncate(m.Body, 90),
-							Channel:    m.Channel,
-							LinkURL:    "/chat",
-							CreatedAt:  m.CreatedAt,
-						})
-						break
-					}
-				}
-			}
-		}
-		// 2. Pending form checks from accessible clients.
-		s.mu.RLock()
-		for _, fc := range s.formCheck {
-			if fc.Status != "pending" || !allowed[fc.ClientID] {
-				continue
-			}
-			cName := fc.ClientID
-			if p, ok := s.profiles[fc.ClientID]; ok {
-				cName = p.DisplayName
-			}
-			items = append(items, NotificationItem{
-				ID:         "fc-" + fc.ID,
-				Kind:       "form_check",
-				ClientID:   fc.ClientID,
-				ClientName: cName,
-				Title:      fmt.Sprintf("Form Check: %s", fc.WorkoutTitle),
-				Snippet:    truncate(fc.ClientNotes, 90),
-				LinkURL:    "/chat",
-				CreatedAt:  fc.CreatedAt,
-			})
-		}
-		s.mu.RUnlock()
-
-		slices.SortFunc(items, func(a, b NotificationItem) int { return b.CreatedAt.Compare(a.CreatedAt) })
-		writeJSON(w, http.StatusOK, map[string]any{"notifications": items})
-	})))
-
-	mux.Handle("GET /api/fitness/profiles", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		s.ensureProfile(u)
-		s.mu.RLock()
-		out := make([]*Profile, 0, len(s.profiles))
-		for _, p := range s.profiles {
-			out = append(out, cloneProfile(p))
-		}
-		s.mu.RUnlock()
-		writeJSON(w, http.StatusOK, map[string]any{"profiles": out})
-	})))
-
-	mux.Handle("PUT /api/fitness/profiles/{id}", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		me := s.ensureProfile(u)
-		targetID := r.PathValue("id")
-		if targetID != me.UserID && !s.canAccessClient(me, targetID) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		var req struct {
-			Role              *string  `json:"role"`
-			PhoneNumber       *string  `json:"phone_number"`
-			AvailableForCalls *bool    `json:"available_for_calls"`
-			AIAutoReply       *bool    `json:"ai_auto_reply"`
-			PreferredChannels []string `json:"preferred_channels"`
-			StatusBadge       *string  `json:"status_badge"`
-			StatusNote        *string  `json:"status_note"`
-			Goals             *string  `json:"goals"`
-			Notes             *string  `json:"notes"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "invalid json", http.StatusBadRequest)
-			return
-		}
-		s.mu.Lock()
-		p, ok := s.profiles[targetID]
-		if !ok {
-			s.mu.Unlock()
-			http.Error(w, "profile not found", http.StatusNotFound)
-			return
-		}
-		if req.Role != nil && (*req.Role == "trainer" || *req.Role == "client") {
-			p.Role = *req.Role
-		}
-		if req.PhoneNumber != nil {
-			p.PhoneNumber = strings.TrimSpace(*req.PhoneNumber)
-		}
-		if req.AvailableForCalls != nil {
-			p.AvailableForCalls = *req.AvailableForCalls
-		}
-		if req.AIAutoReply != nil {
-			p.AIAutoReply = *req.AIAutoReply
-		}
-		if req.PreferredChannels != nil {
-			p.PreferredChannels = req.PreferredChannels
-		}
-		if req.StatusBadge != nil {
-			p.StatusBadge = strings.TrimSpace(*req.StatusBadge)
-		}
-		if req.StatusNote != nil {
-			p.StatusNote = strings.TrimSpace(*req.StatusNote)
-		}
-		if req.Goals != nil {
-			p.Goals = strings.TrimSpace(*req.Goals)
-		}
-		if req.Notes != nil {
-			p.Notes = strings.TrimSpace(*req.Notes)
-		}
-		p.UpdatedAt = time.Now().UTC()
-		snap := cloneProfile(p)
-		s.mu.Unlock()
-		writeJSON(w, http.StatusOK, snap)
-	})))
-
-	// Workout Library (supports ?client_id=...&match_equipment=1 to filter by client's available equipment!)
-	mux.Handle("GET /api/fitness/workouts", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		me := s.ensureProfile(u)
-		clientID := strings.TrimSpace(r.URL.Query().Get("client_id"))
-		matchEquip := r.URL.Query().Get("match_equipment") == "1"
-		if clientID != "" && !s.canAccessClient(me, clientID) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-
-		s.mu.RLock()
-		var clientEquip []*EquipmentItem
-		if clientID != "" && matchEquip {
-			for _, eq := range s.equipment {
-				if eq.ClientID == clientID {
-					clientEquip = append(clientEquip, eq)
-				}
-			}
-		}
-		out := make([]*Workout, 0, len(s.workouts))
-		for _, wkt := range s.workouts {
-			if clientID != "" && matchEquip && !workoutMatchesClientEquipment(wkt, clientEquip) {
-				continue
-			}
-			cp := *wkt
-			out = append(out, &cp)
-		}
-		s.mu.RUnlock()
-		slices.SortFunc(out, func(a, b *Workout) int { return b.CreatedAt.Compare(a.CreatedAt) })
-		writeJSON(w, http.StatusOK, map[string]any{
-			"workouts":           out,
-			"filtered_by_client": clientID != "" && matchEquip,
-			"equipment_count":    len(clientEquip),
-		})
-	})))
-
-	mux.Handle("POST /api/fitness/workouts", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		var req Workout
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "invalid json", http.StatusBadRequest)
-			return
-		}
-		if strings.TrimSpace(req.Title) == "" {
-			http.Error(w, "title is required", http.StatusBadRequest)
-			return
-		}
-		req.ID = "wkt-" + newID()[:12]
-		req.TrainerID = u.ID
-		req.CreatedAt = time.Now().UTC()
-		if req.Category == "" {
-			req.Category = "Strength"
-		}
-		if req.Difficulty == "" {
-			req.Difficulty = "intermediate"
-		}
-		s.mu.Lock()
-		s.workouts[req.ID] = &req
-		s.mu.Unlock()
-		writeJSON(w, http.StatusCreated, req)
-	})))
-
-	mux.Handle("DELETE /api/fitness/workouts/{id}", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		delete(s.workouts, r.PathValue("id"))
-		s.mu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-	})))
-
-	// Programs & Schedule (client_id scoped + access-checked)
-	mux.Handle("GET /api/fitness/programs", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		me := s.ensureProfile(u)
-		clientID := strings.TrimSpace(r.URL.Query().Get("client_id"))
-		if clientID != "" && !s.canAccessClient(me, clientID) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		allowed := s.accessibleClientIDs(me)
-		if clientID != "" {
-			allowed = map[string]bool{clientID: true}
-		}
-		s.mu.RLock()
-		out := make([]*Program, 0)
-		for _, p := range s.programs {
-			if !allowed[p.ClientID] {
-				continue
-			}
-			cp := *p
-			out = append(out, &cp)
-		}
-		s.mu.RUnlock()
-		writeJSON(w, http.StatusOK, map[string]any{"programs": out})
-	})))
-
-	mux.Handle("POST /api/fitness/programs", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		me := s.ensureProfile(u)
-		var req Program
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "invalid json", http.StatusBadRequest)
-			return
-		}
-		if strings.TrimSpace(req.Name) == "" {
-			http.Error(w, "name is required", http.StatusBadRequest)
-			return
-		}
-		if req.ClientID == "" {
-			req.ClientID = u.ID
-		}
-		if !s.canAccessClient(me, req.ClientID) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		req.ID = "prg-" + newID()[:12]
-		req.TrainerID = u.ID
-		if req.Weeks <= 0 {
-			req.Weeks = 4
-		}
-		req.Active = true
-		req.CreatedAt = time.Now().UTC()
-		s.mu.Lock()
-		s.programs[req.ID] = &req
-		s.mu.Unlock()
-		writeJSON(w, http.StatusCreated, req)
-	})))
-
-	mux.Handle("GET /api/fitness/schedule", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		me := s.ensureProfile(u)
-		clientID := strings.TrimSpace(r.URL.Query().Get("client_id"))
-		if clientID != "" && !s.canAccessClient(me, clientID) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		allowed := s.accessibleClientIDs(me)
-		if clientID != "" {
-			allowed = map[string]bool{clientID: true}
-		}
-		s.mu.RLock()
-		out := make([]*ScheduledSession, 0)
-		for _, ses := range s.sessions {
-			if !allowed[ses.ClientID] {
-				continue
-			}
-			cp := *ses
-			out = append(out, &cp)
-		}
-		s.mu.RUnlock()
-		slices.SortFunc(out, func(a, b *ScheduledSession) int {
-			return strings.Compare(a.ScheduledDate, b.ScheduledDate)
-		})
-		writeJSON(w, http.StatusOK, map[string]any{"sessions": out})
-	})))
-
-	mux.Handle("POST /api/fitness/schedule", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		me := s.ensureProfile(u)
-		var req ScheduledSession
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "invalid json", http.StatusBadRequest)
-			return
-		}
-		if req.ClientID == "" {
-			req.ClientID = u.ID
-		}
-		if !s.canAccessClient(me, req.ClientID) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		req.ID = "ses-" + newID()[:12]
-		req.TrainerID = u.ID
-		if req.ScheduledDate == "" {
-			req.ScheduledDate = time.Now().Format("2006-01-02")
-		}
-		if req.WorkoutTitle == "" && req.WorkoutID != "" {
-			s.mu.RLock()
-			if wkt, ok := s.workouts[req.WorkoutID]; ok {
-				req.WorkoutTitle = wkt.Title
-			}
-			s.mu.RUnlock()
-		}
-		req.CreatedAt = time.Now().UTC()
-		s.mu.Lock()
-		s.sessions[req.ID] = &req
-		s.mu.Unlock()
-		writeJSON(w, http.StatusCreated, req)
-	})))
-
-	mux.Handle("PATCH /api/fitness/schedule/{id}", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Completed *bool   `json:"completed"`
-			Notes     *string `json:"notes"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "invalid json", http.StatusBadRequest)
-			return
-		}
-		s.mu.Lock()
-		ses, ok := s.sessions[r.PathValue("id")]
-		if !ok {
-			s.mu.Unlock()
-			http.Error(w, "session not found", http.StatusNotFound)
-			return
-		}
-		if req.Completed != nil {
-			ses.Completed = *req.Completed
-			if ses.Completed {
-				now := time.Now().UTC()
-				ses.CompletedAt = &now
-			} else {
-				ses.CompletedAt = nil
-			}
-		}
-		if req.Notes != nil {
-			ses.Notes = strings.TrimSpace(*req.Notes)
-		}
-		cp := *ses
-		s.mu.Unlock()
-		writeJSON(w, http.StatusOK, cp)
-	})))
-
-	// Client Equipment Inventory + Zero-Typing AI Media Scan
-	mux.Handle("GET /api/fitness/equipment", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		me := s.ensureProfile(u)
-		clientID := strings.TrimSpace(r.URL.Query().Get("client_id"))
-		if clientID != "" && !s.canAccessClient(me, clientID) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		allowed := s.accessibleClientIDs(me)
-		if clientID != "" {
-			allowed = map[string]bool{clientID: true}
-		}
-		s.mu.RLock()
-		out := make([]*EquipmentItem, 0)
-		for _, eq := range s.equipment {
-			if !allowed[eq.ClientID] {
-				continue
-			}
-			cp := *eq
-			out = append(out, &cp)
-		}
-		s.mu.RUnlock()
-		writeJSON(w, http.StatusOK, map[string]any{"equipment": out})
-	})))
-
-	mux.Handle("POST /api/fitness/equipment", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		me := s.ensureProfile(u)
-		var req EquipmentItem
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "invalid json", http.StatusBadRequest)
-			return
-		}
-		if strings.TrimSpace(req.Name) == "" {
-			http.Error(w, "name is required", http.StatusBadRequest)
-			return
-		}
-		if req.ClientID == "" {
-			req.ClientID = u.ID
-		}
-		if !s.canAccessClient(me, req.ClientID) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		req.ID = "eq-" + newID()[:12]
-		req.Confirmed = true
-		req.CreatedAt = time.Now().UTC()
-		s.mu.Lock()
-		s.equipment[req.ID] = &req
-		s.mu.Unlock()
-		writeJSON(w, http.StatusCreated, req)
-	})))
-
-	mux.Handle("DELETE /api/fitness/equipment/{id}", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		delete(s.equipment, r.PathValue("id"))
-		s.mu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-	})))
-
-	mux.Handle("POST /api/fitness/equipment/scan", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		me := s.ensureProfile(u)
-		var req struct {
-			ClientID      string   `json:"client_id"`
-			MediaAssetIDs []string `json:"media_asset_ids"`
-			Notes         string   `json:"notes"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "invalid json", http.StatusBadRequest)
-			return
-		}
-		clientID := req.ClientID
-		if clientID == "" {
-			clientID = u.ID
-		}
-		if !s.canAccessClient(me, clientID) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		var blobs []MediaBlob
-		if s.deps.Media != nil {
-			for _, id := range req.MediaAssetIDs {
-				if asset, data, err := s.deps.Media.ReadAsset(id, 20<<20); err == nil {
-					blobs = append(blobs, MediaBlob{ContentType: asset.ContentType, Data: data})
-				}
-			}
-		}
-		detected, err := s.gemini.AnalyzeEquipmentMedia(r.Context(), blobs, req.Notes)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		var photoID string
-		if len(req.MediaAssetIDs) > 0 {
-			photoID = req.MediaAssetIDs[0]
-		}
-		created := make([]*EquipmentItem, 0, len(detected))
-		now := time.Now().UTC()
-		s.mu.Lock()
-		for _, item := range detected {
-			eq := &EquipmentItem{
-				ID:           "eq-" + newID()[:12],
-				ClientID:     clientID,
-				Name:         item.Name,
-				Category:     item.Category,
-				Details:      item.Details,
-				PhotoAssetID: photoID,
-				DetectedByAI: true,
-				Confirmed:    true,
-				CreatedAt:    now,
-			}
-			s.equipment[eq.ID] = eq
-			cp := *eq
-			created = append(created, &cp)
-		}
-		s.mu.Unlock()
-		writeJSON(w, http.StatusCreated, map[string]any{"detected": created})
-	})))
-
-	// Form Checks (client_id scoped + access-checked)
-	mux.Handle("GET /api/fitness/form-checks", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		me := s.ensureProfile(u)
-		clientID := strings.TrimSpace(r.URL.Query().Get("client_id"))
-		if clientID != "" && !s.canAccessClient(me, clientID) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		allowed := s.accessibleClientIDs(me)
-		if clientID != "" {
-			allowed = map[string]bool{clientID: true}
-		}
-		s.mu.RLock()
-		out := make([]*FormCheck, 0)
-		for _, fc := range s.formCheck {
-			if !allowed[fc.ClientID] {
-				continue
-			}
-			cp := *fc
-			out = append(out, &cp)
-		}
-		s.mu.RUnlock()
-		slices.SortFunc(out, func(a, b *FormCheck) int { return b.CreatedAt.Compare(a.CreatedAt) })
-		writeJSON(w, http.StatusOK, map[string]any{"form_checks": out})
-	})))
-
-	mux.Handle("POST /api/fitness/form-checks", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		prof := s.ensureProfile(u)
-		var req struct {
-			ClientID     string `json:"client_id"`
-			WorkoutID    string `json:"workout_id"`
-			WorkoutTitle string `json:"workout_title"`
-			SessionID    string `json:"session_id"`
-			MediaAssetID string `json:"media_asset_id"`
-			ClientNotes  string `json:"client_notes"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "invalid json", http.StatusBadRequest)
-			return
-		}
-		if req.MediaAssetID == "" {
-			http.Error(w, "media_asset_id is required", http.StatusBadRequest)
-			return
-		}
-		clientID := req.ClientID
-		if clientID == "" {
-			clientID = u.ID
-		}
-		var cues []string
-		title := req.WorkoutTitle
-		s.mu.RLock()
-		if wkt, ok := s.workouts[req.WorkoutID]; ok {
-			cues = wkt.CoachingCues
-			if title == "" {
-				title = wkt.Title
-			}
-		}
-		s.mu.RUnlock()
-		if title == "" {
-			title = "Exercise Form Check"
-		}
-
-		var blob *MediaBlob
-		if s.deps.Media != nil {
-			if asset, data, err := s.deps.Media.ReadAsset(req.MediaAssetID, 20<<20); err == nil {
-				blob = &MediaBlob{ContentType: asset.ContentType, Data: data}
-			}
-		}
-		aiEval, _ := s.gemini.EvaluateFormMedia(r.Context(), title, cues, req.ClientNotes, blob)
-
-		trainerID := prof.TrainerID
-		if trainerID == "" {
-			trainerID = "trainer-default"
-		}
-		fc := &FormCheck{
-			ID:           "fc-" + newID()[:12],
-			ClientID:     clientID,
-			TrainerID:    trainerID,
-			WorkoutID:    req.WorkoutID,
-			WorkoutTitle: title,
-			SessionID:    req.SessionID,
-			MediaAssetID: req.MediaAssetID,
-			ClientNotes:  req.ClientNotes,
-			AIEvaluation: aiEval,
-			Status:       "pending",
-			CreatedAt:    time.Now().UTC(),
-		}
-		s.mu.Lock()
-		s.formCheck[fc.ID] = fc
-		s.mu.Unlock()
-		writeJSON(w, http.StatusCreated, fc)
-	})))
-
-	mux.Handle("POST /api/fitness/form-checks/{id}/review", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		var req struct {
-			TrainerFeedback string `json:"trainer_feedback"`
-			PostToChat      bool   `json:"post_to_chat"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "invalid json", http.StatusBadRequest)
-			return
-		}
-		s.mu.Lock()
-		fc, ok := s.formCheck[r.PathValue("id")]
-		if !ok {
-			s.mu.Unlock()
-			http.Error(w, "form check not found", http.StatusNotFound)
-			return
-		}
-		now := time.Now().UTC()
-		fc.TrainerFeedback = strings.TrimSpace(req.TrainerFeedback)
-		fc.Status = "reviewed"
-		fc.ReviewedAt = &now
-		cp := *fc
-		s.mu.Unlock()
-
-		if req.PostToChat && s.deps.Chat != nil && cp.TrainerFeedback != "" {
-			room := s.deps.Chat.EnsureRoom("Coaching", "coaching", cp.ClientID, []string{u.ID, cp.ClientID}, nil)
-			_, _ = s.deps.Chat.PostMessage(r.Context(), chat.Message{
-				RoomID:       room.ID,
-				SenderUserID: u.ID,
-				SenderName:   u.DisplayName,
-				SenderRole:   "trainer",
-				Channel:      "app",
-				Body:         fmt.Sprintf("**Form Check Feedback (%s):**\n%s", cp.WorkoutTitle, cp.TrainerFeedback),
-				Status:       "sent",
-			})
-		}
-		writeJSON(w, http.StatusOK, cp)
-	})))
-
-	// Scheduled Reminders (client_id scoped + access-checked)
-	mux.Handle("GET /api/fitness/reminders", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		me := s.ensureProfile(u)
-		clientID := strings.TrimSpace(r.URL.Query().Get("client_id"))
-		if clientID != "" && !s.canAccessClient(me, clientID) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		allowed := s.accessibleClientIDs(me)
-		if clientID != "" {
-			allowed = map[string]bool{clientID: true}
-		}
-		s.mu.RLock()
-		out := make([]*Reminder, 0)
-		for _, rem := range s.reminders {
-			if !allowed[rem.ClientID] {
-				continue
-			}
-			cp := *rem
-			out = append(out, &cp)
-		}
-		s.mu.RUnlock()
-		writeJSON(w, http.StatusOK, map[string]any{"reminders": out})
-	})))
-
-	mux.Handle("POST /api/fitness/reminders", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		u, _ := auth.UserFromContext(r.Context())
-		me := s.ensureProfile(u)
-		var req Reminder
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "invalid json", http.StatusBadRequest)
-			return
-		}
-		if strings.TrimSpace(req.Title) == "" || strings.TrimSpace(req.Message) == "" {
-			http.Error(w, "title and message are required", http.StatusBadRequest)
-			return
-		}
-		if req.ClientID == "" {
-			req.ClientID = u.ID
-		}
-		if !s.canAccessClient(me, req.ClientID) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		req.ID = "rem-" + newID()[:12]
-		req.TrainerID = u.ID
-		if req.Kind == "" {
-			req.Kind = "session"
-		}
-		if req.ScheduleTime == "" {
-			req.ScheduleTime = "08:00"
-		}
-		if len(req.Channels) == 0 {
-			req.Channels = []string{"sms", "email"}
-		}
-		req.Active = true
-		req.CreatedAt = time.Now().UTC()
-		s.mu.Lock()
-		s.reminders[req.ID] = &req
-		s.mu.Unlock()
-		writeJSON(w, http.StatusCreated, req)
-	})))
-
-	mux.Handle("POST /api/fitness/reminders/{id}/send-now", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		rem, ok := s.reminders[r.PathValue("id")]
-		if !ok {
-			s.mu.Unlock()
-			http.Error(w, "reminder not found", http.StatusNotFound)
-			return
-		}
-		now := time.Now().UTC()
-		rem.LastSentAt = &now
-		cp := *rem
-		s.mu.Unlock()
-		s.sendReminder(r.Context(), &cp)
-		writeJSON(w, http.StatusOK, cp)
-	})))
-
-	mux.Handle("DELETE /api/fitness/reminders/{id}", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s.mu.Lock()
-		delete(s.reminders, r.PathValue("id"))
-		s.mu.Unlock()
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-	})))
 }
 
 func (s *Service) registerMCPTools() {
@@ -1733,6 +897,15 @@ func cloneProfile(p *Profile) *Profile {
 	cp := *p
 	cp.PreferredChannels = append([]string(nil), p.PreferredChannels...)
 	cp.SharedWithTrainerIDs = append([]string(nil), p.SharedWithTrainerIDs...)
+	cp.LoginHistory = append([]LoginHistoryEntry(nil), p.LoginHistory...)
+	if p.PreferredGymLat != nil {
+		v := *p.PreferredGymLat
+		cp.PreferredGymLat = &v
+	}
+	if p.PreferredGymLng != nil {
+		v := *p.PreferredGymLng
+		cp.PreferredGymLng = &v
+	}
 	return &cp
 }
 
@@ -1743,7 +916,11 @@ func normalizePhone(s string) string {
 			b.WriteRune(r)
 		}
 	}
-	return b.String()
+	digits := b.String()
+	if len(digits) == 11 && digits[0] == '1' {
+		digits = digits[1:]
+	}
+	return digits
 }
 
 func newID() string {
