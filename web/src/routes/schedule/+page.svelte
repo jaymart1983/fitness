@@ -12,6 +12,10 @@
     unit?: string;
     used_prior_numbers: boolean;
     notes?: string;
+    added_by_role?: string;
+    added_by_user_id?: string;
+    skipped?: boolean;
+    skip_reason?: string;
   }
 
   interface ScheduledSession {
@@ -25,6 +29,11 @@
     start_time?: string;
     duration_minutes?: number;
     status?: string;
+    training_mode?: string;
+    in_person?: boolean;
+    conducted_by_trainer_id?: string;
+    conducted_by_trainer_name?: string;
+    in_person_started_at?: string;
     is_self_scheduled: boolean;
     ai_generated: boolean;
     focus_text?: string;
@@ -60,6 +69,11 @@
     unit: string;
     used_prior_numbers: boolean;
     completed: boolean;
+    skipped?: boolean;
+    skip_reason?: string;
+    logged_by_user_id?: string;
+    logged_by_role?: string;
+    added_by_role?: string;
     notes?: string;
     recorded_at: string;
   }
@@ -169,6 +183,24 @@
     Record<string, { sets: number; reps: number; weight: number; unit: string; completed: boolean; notes: string }>
   >({});
 
+  // Trainer In-Person Training Mode state
+  let inPersonSessionId = $state('');
+  let startingInPersonId = $state('');
+
+  // Dynamic Add Exercise on the fly (both Trainer In-Person and Client flexible logging)
+  let addExSessionId = $state('');
+  let addExWorkoutId = $state('');
+  let addExCustomTitle = $state('');
+  let addExBucket = $state<'primary' | 'optional'>('primary');
+  let addingExercise = $state(false);
+
+  // Client Skip Exercise with Reason state keyed by `${sessionId}:${workoutId}`
+  let skipTargetKey = $state('');
+  let skipReasonDraft = $state('');
+  let skippingKey = $state('');
+
+  const inPersonSession = $derived(sessions.find((s) => s.id === inPersonSessionId) ?? null);
+
   const monthLabel = $derived(
     new Date(calYear, calMonth, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
   );
@@ -224,12 +256,21 @@
       programs = prgRes.programs ?? [];
       workouts = wktRes.workouts ?? [];
 
-      // Honor ?session_id=... deep link (e.g., from Dashboard Active Workout auto-launch).
+      // Honor ?session_id=... deep link (e.g., from Dashboard Active Workout auto-launch or In-Person link).
       const qSession = $page.url.searchParams.get('session_id');
       if (qSession && sessions.some((s) => s.id === qSession)) {
         selectedSessionId = qSession;
+        if ($page.url.searchParams.get('in_person') === '1' && scopeStore.isTrainer && !inPersonSessionId) {
+          const target = sessions.find((s) => s.id === qSession);
+          if (target && target.status !== 'canceled') {
+            void startInPersonTraining(target);
+          }
+        }
       } else if (selectedSessionId && !sessions.some((s) => s.id === selectedSessionId)) {
         selectedSessionId = '';
+      }
+      if (inPersonSessionId && !sessions.some((s) => s.id === inPersonSessionId)) {
+        inPersonSessionId = '';
       }
       seedLogDrafts();
     } catch (err) {
@@ -543,6 +584,152 @@
     }
   }
 
+  function effectiveAddedByRole(ses: ScheduledSession, item: SessionWorkoutItem): 'trainer' | 'client' {
+    if (item.added_by_role === 'client') return 'client';
+    if (item.added_by_role === 'trainer') return 'trainer';
+    return ses.is_self_scheduled ? 'client' : 'trainer';
+  }
+
+  function canRemoveExercise(ses: ScheduledSession, item: SessionWorkoutItem): boolean {
+    if (scopeStore.isTrainer) return true;
+    return effectiveAddedByRole(ses, item) === 'client';
+  }
+
+  async function startInPersonTraining(ses: ScheduledSession) {
+    if (!scopeStore.isTrainer || ses.status === 'canceled') return;
+    startingInPersonId = ses.id;
+    errorBanner = '';
+    statusBanner = '';
+    try {
+      await apiFetch(`/api/fitness/schedule/${encodeURIComponent(ses.id)}/in-person/start`, {
+        method: 'POST'
+      });
+      inPersonSessionId = ses.id;
+      selectedSessionId = ses.id;
+      addExSessionId = ses.id;
+      addExWorkoutId = workouts[0]?.id ?? '';
+      statusBanner = `In-Person Training Mode active for ${clientNames[ses.client_id] || 'client'}.`;
+      await loadSchedule();
+    } catch (err) {
+      errorBanner = err instanceof Error ? err.message : 'Unable to start in-person training mode';
+    } finally {
+      startingInPersonId = '';
+    }
+  }
+
+  async function completeInPersonSession(ses: ScheduledSession) {
+    errorBanner = '';
+    try {
+      await apiFetch(`/api/fitness/schedule/${encodeURIComponent(ses.id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ completed: true, in_person: true })
+      });
+      statusBanner = `Completed in-person session "${ses.workout_title}"!`;
+      inPersonSessionId = '';
+      await loadSchedule();
+    } catch (err) {
+      errorBanner = err instanceof Error ? err.message : 'Failed to complete in-person session';
+    }
+  }
+
+  function openAddExercisePanel(ses: ScheduledSession) {
+    if (addExSessionId === ses.id) {
+      addExSessionId = '';
+      return;
+    }
+    addExSessionId = ses.id;
+    addExWorkoutId = workouts[0]?.id ?? '';
+    addExCustomTitle = '';
+    addExBucket = scopeStore.isTrainer ? 'primary' : 'optional';
+  }
+
+  async function submitAddExercise(ses: ScheduledSession, e: SubmitEvent) {
+    e.preventDefault();
+    const customTitle = addExCustomTitle.trim();
+    if (!addExWorkoutId && !customTitle) return;
+    addingExercise = true;
+    errorBanner = '';
+    statusBanner = '';
+    try {
+      await apiFetch(`/api/fitness/schedule/${encodeURIComponent(ses.id)}/exercises`, {
+        method: 'POST',
+        body: JSON.stringify({
+          workout_id: customTitle ? '' : addExWorkoutId,
+          workout_title: customTitle,
+          bucket: addExBucket
+        })
+      });
+      addExCustomTitle = '';
+      statusBanner = customTitle
+        ? `Added "${customTitle}" to session.`
+        : 'Exercise added to session.';
+      await loadSchedule();
+    } catch (err) {
+      errorBanner = err instanceof Error ? err.message : 'Failed to add exercise';
+    } finally {
+      addingExercise = false;
+    }
+  }
+
+  async function removeSessionExercise(ses: ScheduledSession, item: SessionWorkoutItem, bucket: 'primary' | 'optional') {
+    errorBanner = '';
+    statusBanner = '';
+    try {
+      await apiFetch(
+        `/api/fitness/schedule/${encodeURIComponent(ses.id)}/exercises/${encodeURIComponent(item.workout_id)}?bucket=${bucket}`,
+        { method: 'DELETE' }
+      );
+      statusBanner = `Removed "${item.workout_title}" from session.`;
+      await loadSchedule();
+    } catch (err) {
+      errorBanner = err instanceof Error ? err.message : 'Unable to remove exercise';
+    }
+  }
+
+  function openSkipPrompt(ses: ScheduledSession, item: SessionWorkoutItem) {
+    const key = `${ses.id}:${item.workout_id}`;
+    skipTargetKey = key;
+    skipReasonDraft = item.skip_reason || '';
+    errorBanner = '';
+  }
+
+  async function submitSkipExercise(
+    ses: ScheduledSession,
+    item: SessionWorkoutItem,
+    bucket: 'primary' | 'optional',
+    skipped: boolean,
+    reasonOverride?: string
+  ) {
+    const key = `${ses.id}:${item.workout_id}`;
+    const reason = (reasonOverride ?? skipReasonDraft).trim();
+    if (skipped && !reason) {
+      errorBanner = 'Please enter a short reason for skipping this exercise.';
+      return;
+    }
+    skippingKey = key;
+    errorBanner = '';
+    statusBanner = '';
+    try {
+      await apiFetch(
+        `/api/fitness/schedule/${encodeURIComponent(ses.id)}/exercises/${encodeURIComponent(item.workout_id)}/skip`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ skipped, reason, bucket })
+        }
+      );
+      skipTargetKey = '';
+      skipReasonDraft = '';
+      statusBanner = skipped
+        ? `Marked "${item.workout_title}" as skipped.`
+        : `Restored "${item.workout_title}".`;
+      await loadSchedule();
+    } catch (err) {
+      errorBanner = err instanceof Error ? err.message : 'Failed to update skip status';
+    } finally {
+      skippingKey = '';
+    }
+  }
+
   function startReschedule(ses: ScheduledSession) {
     rescheduleSessionId = ses.id;
     rescheduleDate = ses.scheduled_date;
@@ -690,6 +877,154 @@
   {/if}
   {#if errorBanner}
     <div class="mwap-card banner-err" role="alert">{errorBanner}</div>
+  {/if}
+
+  <!-- Trainer In-Person Training Mode Runner (Mobile/Tablet-Friendly) -->
+  {#if scopeStore.isTrainer && inPersonSession}
+    <section class="mwap-card stack in-person-runner" aria-label="In-person training runner">
+      <div class="row" style="justify-content:space-between;align-items:flex-start;">
+        <div>
+          <div class="row">
+            <span class="pill pill-inperson">In-Person Training</span>
+            <span class="pill">{statusLabel(inPersonSession.status)}</span>
+          </div>
+          <h2 style="margin:0.35rem 0 0;">
+            {clientNames[inPersonSession.client_id] || inPersonSession.client_id} — {inPersonSession.workout_title}
+          </h2>
+          <p class="muted" style="margin:0.2rem 0 0;">
+            {inPersonSession.scheduled_date}
+            {#if inPersonSession.start_time} · {inPersonSession.start_time}{/if}
+            {#if inPersonSession.conducted_by_trainer_name}
+              · Conducted by {inPersonSession.conducted_by_trainer_name}
+            {/if}
+          </p>
+        </div>
+        <div class="row">
+          <button
+            type="button"
+            class="mwap-btn mwap-btn-primary runner-touch-btn"
+            onclick={() => completeInPersonSession(inPersonSession)}
+          >
+            Finish &amp; Complete Session
+          </button>
+          <button type="button" class="mwap-btn runner-touch-btn" onclick={() => (inPersonSessionId = '')}>
+            Exit Runner
+          </button>
+        </div>
+      </div>
+
+      {#if inPersonSession.focus_text}
+        <div class="focus-box">
+          <strong>Session Focus:</strong> {inPersonSession.focus_text}
+        </div>
+      {/if}
+
+      <!-- Add Exercise On The Fly -->
+      <form class="inline-panel stack" onsubmit={(e) => submitAddExercise(inPersonSession, e)}>
+        <strong>Add Exercise On The Fly</strong>
+        <div class="grid-3">
+          <label class="field">
+            <span>From Library</span>
+            <select class="mwap-input runner-input" bind:value={addExWorkoutId}>
+              {#each workouts as w (w.id)}
+                <option value={w.id}>{w.title} ({w.category})</option>
+              {/each}
+            </select>
+          </label>
+          <label class="field">
+            <span>Or Custom Exercise</span>
+            <input
+              class="mwap-input runner-input"
+              placeholder="e.g., Cable Face Pulls"
+              bind:value={addExCustomTitle}
+            />
+          </label>
+          <label class="field">
+            <span>Section</span>
+            <select class="mwap-input runner-input" bind:value={addExBucket}>
+              <option value="primary">Primary</option>
+              <option value="optional">Optional / Bonus</option>
+            </select>
+          </label>
+        </div>
+        <div class="row">
+          <button type="submit" class="mwap-btn mwap-btn-primary runner-touch-btn" disabled={addingExercise}>
+            {addingExercise ? 'Adding…' : '+ Add Exercise'}
+          </button>
+        </div>
+      </form>
+
+      {#each [
+        { label: 'Primary Exercises', bucket: 'primary' as const, items: inPersonSession.primary_workouts ?? [] },
+        { label: 'Optional / Bonus Exercises', bucket: 'optional' as const, items: inPersonSession.optional_workouts ?? [] }
+      ] as group (group.bucket)}
+        {#if group.items.length > 0}
+          <div class="stack">
+            <strong class="section-kicker">{group.label}</strong>
+            {#each group.items as w (w.workout_id)}
+              {@const key = `${inPersonSession.id}:${w.workout_id}`}
+              {@const draft = logDrafts[key]}
+              <div class="workout-log-row stack" class:skipped-row={w.skipped}>
+                <div class="row" style="justify-content:space-between;">
+                  <div class="row">
+                    <strong>{w.workout_title}</strong>
+                    <span class="muted">Target: {w.target_sets}×{w.target_reps} @ {w.target_weight} {w.unit || 'lb'}</span>
+                    {#if effectiveAddedByRole(inPersonSession, w) === 'client'}
+                      <span class="pill">Added by Client</span>
+                    {/if}
+                    {#if w.skipped}
+                      <span class="pill pill-warn">Skipped</span>
+                    {/if}
+                  </div>
+                  <button
+                    type="button"
+                    class="mwap-btn"
+                    onclick={() => removeSessionExercise(inPersonSession, w, group.bucket)}
+                  >
+                    Remove
+                  </button>
+                </div>
+                {#if w.skipped && w.skip_reason}
+                  <p class="skip-reason-text">Client skip reason: {w.skip_reason}</p>
+                {/if}
+                {#if draft}
+                  <div class="row runner-controls">
+                    <label class="mini-field">
+                      <span>Sets</span>
+                      <input type="number" min="0" class="mwap-input runner-input" bind:value={draft.sets} />
+                    </label>
+                    <label class="mini-field">
+                      <span>Reps</span>
+                      <input type="number" min="0" class="mwap-input runner-input" bind:value={draft.reps} />
+                    </label>
+                    <label class="mini-field">
+                      <span>Weight ({draft.unit})</span>
+                      <input type="number" min="0" step="2.5" class="mwap-input runner-input" bind:value={draft.weight} />
+                    </label>
+                    <label class="field" style="flex:1;min-width:150px;">
+                      <span>Coach Note</span>
+                      <input class="mwap-input runner-input" placeholder="Form cue or weight note…" bind:value={draft.notes} />
+                    </label>
+                    <label class="row" style="padding-top:1rem;">
+                      <input type="checkbox" bind:checked={draft.completed} />
+                      <span>Done</span>
+                    </label>
+                    <button
+                      type="button"
+                      class="mwap-btn mwap-btn-primary runner-touch-btn"
+                      style="margin-top:1rem;"
+                      onclick={() => saveWorkoutLog(inPersonSession, w, group.bucket === 'optional')}
+                    >
+                      Save Set Log
+                    </button>
+                  </div>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        {/if}
+      {/each}
+    </section>
   {/if}
 
   <!-- Trainer Add / Edit Program-Linked Session Form -->
@@ -1104,6 +1439,11 @@
                 {#if ses.program_id}
                   <span class="pill">Program-Linked</span>
                 {/if}
+                {#if ses.in_person}
+                  <span class="pill pill-inperson">
+                    In-Person{ses.conducted_by_trainer_name ? ` · ${ses.conducted_by_trainer_name}` : ''}
+                  </span>
+                {/if}
                 {#if ses.ai_generated}
                   <span class="pill pill-prior">AI Plan</span>
                 {:else if ses.is_self_scheduled}
@@ -1146,6 +1486,16 @@
                   <button type="button" class="mwap-btn" onclick={() => deleteSession(ses)}>Delete</button>
                 {/if}
               {:else}
+                {#if ses.status !== 'canceled'}
+                  <button
+                    type="button"
+                    class="mwap-btn mwap-btn-primary"
+                    disabled={startingInPersonId === ses.id}
+                    onclick={() => startInPersonTraining(ses)}
+                  >
+                    {startingInPersonId === ses.id ? 'Starting…' : 'In-Person Training'}
+                  </button>
+                {/if}
                 <button type="button" class="mwap-btn" onclick={() => openEditTrainerSession(ses)}>Edit</button>
                 <button type="button" class="mwap-btn" onclick={() => deleteSession(ses)}>Delete</button>
               {/if}
@@ -1232,6 +1582,55 @@
             </form>
           {/if}
 
+          <!-- Add Exercise On The Fly (Client Flexible Logging & Trainer Quick-Add) -->
+          {#if ses.status !== 'canceled'}
+            <div class="row" style="justify-content:space-between;">
+              <span class="muted">
+                {scopeStore.isTrainer
+                  ? 'Modify exercises on the fly or launch In-Person Training above.'
+                  : 'Equipment busy or want extra volume? Add an exercise or skip with a reason.'}
+              </span>
+              <button type="button" class="mwap-btn" onclick={() => openAddExercisePanel(ses)}>
+                {addExSessionId === ses.id ? 'Close Add Exercise' : '+ Add Exercise'}
+              </button>
+            </div>
+            {#if addExSessionId === ses.id}
+              <form class="inline-panel stack" onsubmit={(e) => submitAddExercise(ses, e)}>
+                <strong>Add Exercise to Session</strong>
+                <div class="grid-3">
+                  <label class="field">
+                    <span>From Library</span>
+                    <select class="mwap-input" bind:value={addExWorkoutId}>
+                      {#each workouts as wk (wk.id)}
+                        <option value={wk.id}>{wk.title} ({wk.category})</option>
+                      {/each}
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Or Custom Exercise</span>
+                    <input
+                      class="mwap-input"
+                      placeholder="e.g., Walking Lunges"
+                      bind:value={addExCustomTitle}
+                    />
+                  </label>
+                  <label class="field">
+                    <span>Section</span>
+                    <select class="mwap-input" bind:value={addExBucket}>
+                      <option value="primary">Primary</option>
+                      <option value="optional">Optional / Bonus</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="row">
+                  <button type="submit" class="mwap-btn mwap-btn-primary" disabled={addingExercise}>
+                    {addingExercise ? 'Adding…' : 'Add Exercise'}
+                  </button>
+                </div>
+              </form>
+            {/if}
+          {/if}
+
           <!-- Primary Workouts + Actuals Logging -->
           {#if ses.primary_workouts && ses.primary_workouts.length > 0}
             <div class="stack">
@@ -1239,7 +1638,7 @@
               {#each ses.primary_workouts as w (w.workout_id)}
                 {@const key = `${ses.id}:${w.workout_id}`}
                 {@const draft = logDrafts[key]}
-                <div class="workout-log-row stack">
+                <div class="workout-log-row stack" class:skipped-row={w.skipped}>
                   <div class="row" style="justify-content:space-between;">
                     <div class="row">
                       <strong>{w.workout_title}</strong>
@@ -1247,9 +1646,74 @@
                       {#if w.used_prior_numbers}
                         <span class="pill pill-prior">Prior numbers used</span>
                       {/if}
+                      {#if effectiveAddedByRole(ses, w) === 'client'}
+                        <span class="pill">Added by Client</span>
+                      {:else}
+                        <span class="pill">Trainer Assigned</span>
+                      {/if}
+                      {#if w.skipped}
+                        <span class="pill pill-warn">Skipped</span>
+                      {/if}
                     </div>
+                    {#if ses.status !== 'canceled'}
+                      <div class="row">
+                        {#if !scopeStore.isTrainer}
+                          {#if w.skipped}
+                            <button
+                              type="button"
+                              class="mwap-btn"
+                              disabled={skippingKey === key}
+                              onclick={() => submitSkipExercise(ses, w, 'primary', false, '')}
+                            >
+                              Undo Skip
+                            </button>
+                          {:else}
+                            <button type="button" class="mwap-btn" onclick={() => openSkipPrompt(ses, w)}>
+                              Skip
+                            </button>
+                          {/if}
+                        {/if}
+                        {#if canRemoveExercise(ses, w)}
+                          <button
+                            type="button"
+                            class="mwap-btn"
+                            onclick={() => removeSessionExercise(ses, w, 'primary')}
+                          >
+                            Remove
+                          </button>
+                        {/if}
+                      </div>
+                    {/if}
                   </div>
-                  {#if draft && ses.status !== 'canceled'}
+                  {#if w.skipped && w.skip_reason}
+                    <p class="skip-reason-text">Skip reason: {w.skip_reason}</p>
+                  {/if}
+                  {#if skipTargetKey === key}
+                    <form
+                      class="inline-panel stack"
+                      onsubmit={(e) => {
+                        e.preventDefault();
+                        void submitSkipExercise(ses, w, 'primary', true);
+                      }}
+                    >
+                      <label class="field">
+                        <span>Reason for skipping {w.workout_title}</span>
+                        <input
+                          class="mwap-input"
+                          required
+                          placeholder="e.g., Squat rack busy, knee discomfort…"
+                          bind:value={skipReasonDraft}
+                        />
+                      </label>
+                      <div class="row">
+                        <button type="submit" class="mwap-btn mwap-btn-primary" disabled={skippingKey === key}>
+                          {skippingKey === key ? 'Saving…' : 'Confirm Skip'}
+                        </button>
+                        <button type="button" class="mwap-btn" onclick={() => (skipTargetKey = '')}>Cancel</button>
+                      </div>
+                    </form>
+                  {/if}
+                  {#if draft && ses.status !== 'canceled' && !w.skipped}
                     <div class="row">
                       <label class="mini-field">
                         <span>Actual Sets</span>
@@ -1289,15 +1753,82 @@
               {#each ses.optional_workouts as w (w.workout_id)}
                 {@const key = `${ses.id}:${w.workout_id}`}
                 {@const draft = logDrafts[key]}
-                <div class="workout-log-row stack">
-                  <div class="row">
-                    <strong>{w.workout_title}</strong>
-                    <span class="muted">Target: {w.target_sets}×{w.target_reps} @ {w.target_weight} {w.unit || 'lb'}</span>
-                    {#if w.used_prior_numbers}
-                      <span class="pill pill-prior">Prior numbers used</span>
+                <div class="workout-log-row stack" class:skipped-row={w.skipped}>
+                  <div class="row" style="justify-content:space-between;">
+                    <div class="row">
+                      <strong>{w.workout_title}</strong>
+                      <span class="muted">Target: {w.target_sets}×{w.target_reps} @ {w.target_weight} {w.unit || 'lb'}</span>
+                      {#if w.used_prior_numbers}
+                        <span class="pill pill-prior">Prior numbers used</span>
+                      {/if}
+                      {#if effectiveAddedByRole(ses, w) === 'client'}
+                        <span class="pill">Added by Client</span>
+                      {:else}
+                        <span class="pill">Trainer Assigned</span>
+                      {/if}
+                      {#if w.skipped}
+                        <span class="pill pill-warn">Skipped</span>
+                      {/if}
+                    </div>
+                    {#if ses.status !== 'canceled'}
+                      <div class="row">
+                        {#if !scopeStore.isTrainer}
+                          {#if w.skipped}
+                            <button
+                              type="button"
+                              class="mwap-btn"
+                              disabled={skippingKey === key}
+                              onclick={() => submitSkipExercise(ses, w, 'optional', false, '')}
+                            >
+                              Undo Skip
+                            </button>
+                          {:else}
+                            <button type="button" class="mwap-btn" onclick={() => openSkipPrompt(ses, w)}>
+                              Skip
+                            </button>
+                          {/if}
+                        {/if}
+                        {#if canRemoveExercise(ses, w)}
+                          <button
+                            type="button"
+                            class="mwap-btn"
+                            onclick={() => removeSessionExercise(ses, w, 'optional')}
+                          >
+                            Remove
+                          </button>
+                        {/if}
+                      </div>
                     {/if}
                   </div>
-                  {#if draft && ses.status !== 'canceled'}
+                  {#if w.skipped && w.skip_reason}
+                    <p class="skip-reason-text">Skip reason: {w.skip_reason}</p>
+                  {/if}
+                  {#if skipTargetKey === key}
+                    <form
+                      class="inline-panel stack"
+                      onsubmit={(e) => {
+                        e.preventDefault();
+                        void submitSkipExercise(ses, w, 'optional', true);
+                      }}
+                    >
+                      <label class="field">
+                        <span>Reason for skipping {w.workout_title}</span>
+                        <input
+                          class="mwap-input"
+                          required
+                          placeholder="e.g., Ran out of time, equipment busy…"
+                          bind:value={skipReasonDraft}
+                        />
+                      </label>
+                      <div class="row">
+                        <button type="submit" class="mwap-btn mwap-btn-primary" disabled={skippingKey === key}>
+                          {skippingKey === key ? 'Saving…' : 'Confirm Skip'}
+                        </button>
+                        <button type="button" class="mwap-btn" onclick={() => (skipTargetKey = '')}>Cancel</button>
+                      </div>
+                    </form>
+                  {/if}
+                  {#if draft && ses.status !== 'canceled' && !w.skipped}
                     <div class="row">
                       <label class="mini-field">
                         <span>Sets</span>
@@ -1471,6 +2002,29 @@
     margin: 0.4rem 0 0;
     padding-left: 1.2rem;
     font-size: 0.84rem;
+  }
+  .in-person-runner {
+    border: 2px solid var(--accent);
+  }
+  .pill-inperson {
+    background: var(--accent);
+    color: var(--accent-ink);
+    border-color: var(--accent);
+  }
+  .runner-touch-btn {
+    min-height: 44px;
+  }
+  .runner-input {
+    min-height: 44px;
+  }
+  .skipped-row {
+    border-color: var(--danger);
+    opacity: 0.88;
+  }
+  .skip-reason-text {
+    margin: 0;
+    font-size: 0.86rem;
+    color: var(--danger);
   }
   @media (max-width: 720px) {
     .cal-cell {

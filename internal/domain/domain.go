@@ -37,10 +37,11 @@ type Service struct {
 
 	mu sync.RWMutex
 
-	// Issue #1: Profiles, Groups, Login History
+	// Issue #1: Profiles, Groups, Login History, Trainer-Only Client Notes
 	profiles     map[string]*Profile
 	groups       map[string]*ClientGroup
 	loginHistory map[string][]*LoginHistoryEntry
+	trainerNotes map[string][]*TrainerClientNote
 
 	// Issue #3: Omnichannel Messaging
 	messageThreads    map[string]*MessageThread
@@ -85,6 +86,7 @@ func Register(mux *http.ServeMux, deps Dependencies) *Service {
 		profiles:          make(map[string]*Profile),
 		groups:            make(map[string]*ClientGroup),
 		loginHistory:      make(map[string][]*LoginHistoryEntry),
+		trainerNotes:      make(map[string][]*TrainerClientNote),
 		messageThreads:    make(map[string]*MessageThread),
 		messages:          make(map[string][]*Message),
 		scheduledMessages: make(map[string]*ScheduledMessage),
@@ -102,6 +104,7 @@ func Register(mux *http.ServeMux, deps Dependencies) *Service {
 	svc.seedStarterLibrary()
 	svc.wirePlatformHooks()
 	svc.registerShellRoutes(mux)
+	svc.registerTrainerNoteRoutes(mux)
 	svc.registerWorkoutRoutes(mux)
 	svc.registerProgramRoutes(mux)
 	svc.registerScheduleRoutes(mux)
@@ -314,6 +317,14 @@ func (s *Service) rekeyInvitedClientLocked(oldID string, u *auth.User, existing 
 			}
 		}
 	}
+	// Preserve any trainer-only client notes recorded before the client's first login.
+	if notes, ok := s.trainerNotes[oldID]; ok && len(notes) > 0 {
+		for _, n := range notes {
+			n.ClientID = u.ID
+		}
+		s.trainerNotes[u.ID] = append(s.trainerNotes[u.ID], notes...)
+		delete(s.trainerNotes, oldID)
+	}
 }
 
 // autoAssignByPhoneLocked checks whether an unlinked client's phone number matches a trainer's
@@ -350,6 +361,14 @@ func (s *Service) autoAssignByPhoneLocked(p *Profile) bool {
 						g.ClientIDs[i] = p.UserID
 					}
 				}
+			}
+			// Preserve any trainer-only client notes recorded on the placeholder invite.
+			if notes, ok := s.trainerNotes[inviteID]; ok && len(notes) > 0 {
+				for _, n := range notes {
+					n.ClientID = p.UserID
+				}
+				s.trainerNotes[p.UserID] = append(s.trainerNotes[p.UserID], notes...)
+				delete(s.trainerNotes, inviteID)
 			}
 			delete(s.profiles, inviteID)
 			return true
@@ -425,6 +444,24 @@ func (s *Service) canAccessClient(actor *Profile, clientID string) bool {
 	client, ok := s.profiles[clientID]
 	s.mu.RUnlock()
 	if !ok {
+		return false
+	}
+	if client.TrainerID == actor.UserID {
+		return true
+	}
+	return slices.Contains(client.SharedWithTrainerIDs, actor.UserID)
+}
+
+// canManageClientNotes enforces strict trainer-only authorization for private client notes.
+// Clients can NEVER read or modify trainer notes — not even for their own clientID.
+func (s *Service) canManageClientNotes(actor *Profile, clientID string) bool {
+	if actor == nil || actor.Role != "trainer" || clientID == "" || actor.UserID == clientID {
+		return false
+	}
+	s.mu.RLock()
+	client, ok := s.profiles[clientID]
+	s.mu.RUnlock()
+	if !ok || client.Role != "client" {
 		return false
 	}
 	if client.TrainerID == actor.UserID {

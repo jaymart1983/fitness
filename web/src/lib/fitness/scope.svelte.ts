@@ -36,7 +36,6 @@ export interface FitnessProfile {
   available_for_calls: boolean;
   ai_auto_reply: boolean;
   goals?: string;
-  payment_summary?: string;
   login_history?: LoginHistoryEntry[];
 }
 
