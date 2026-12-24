@@ -232,23 +232,92 @@ type RecurrenceRule struct {
 	Workouts        []ProgramScheduledWorkout `json:"workouts,omitempty"`
 }
 
+// ProgramGroupWorkout represents a library workout placed inside a named ProgramWorkoutGroup
+// with independent initial sets/reps/weight and optional auto-progression deltas every N sessions.
+// The same library WorkoutID may appear in multiple groups with completely independent progression.
+type ProgramGroupWorkout struct {
+	ID              string  `json:"id"`
+	WorkoutID       string  `json:"workout_id"`
+	WorkoutTitle    string  `json:"workout_title"`
+	InitialSets     int     `json:"initial_sets"`
+	InitialReps     int     `json:"initial_reps"`
+	InitialWeight   float64 `json:"initial_weight"`
+	Unit            string  `json:"unit,omitempty"` // "lb" | "kg"
+	IncrementEveryN int     `json:"increment_every_n,omitempty"`
+	DeltaSets       int     `json:"delta_sets,omitempty"`
+	DeltaReps       int     `json:"delta_reps,omitempty"`
+	DeltaWeight     float64 `json:"delta_weight,omitempty"`
+	Notes           string  `json:"notes,omitempty"`
+}
+
+// ProgramWorkoutGroup is a named grouping of workouts inside a Program
+// (e.g., "Higher Rep, Lower Weight" vs. "Lower Rep, Higher Weight").
+type ProgramWorkoutGroup struct {
+	ID          string                `json:"id"`
+	ProgramID   string                `json:"program_id"`
+	Name        string                `json:"name"`
+	Description string                `json:"description,omitempty"`
+	SortOrder   int                   `json:"sort_order"`
+	Workouts    []ProgramGroupWorkout `json:"workouts"`
+	CreatedAt   time.Time             `json:"created_at"`
+	UpdatedAt   time.Time             `json:"updated_at"`
+}
+
+// ProgramRecurringSchedule defines a named recurring schedule linked to a ProgramWorkoutGroup
+// (and optional subset of workouts within that group) with weekday + multi-week cadence.
+type ProgramRecurringSchedule struct {
+	ID              string    `json:"id"`
+	ProgramID       string    `json:"program_id"`
+	GroupID         string    `json:"group_id"`
+	GroupName       string    `json:"group_name,omitempty"`
+	Name            string    `json:"name"`
+	WorkoutItemIDs  []string  `json:"workout_item_ids,omitempty"`
+	DaysOfWeek      []string  `json:"days_of_week"`
+	StartTime       string    `json:"start_time"`
+	DurationMinutes int       `json:"duration_minutes"`
+	IntervalWeeks   int       `json:"interval_weeks"`
+	StartWeek       int       `json:"start_week"`
+	StartDate       string    `json:"start_date"`
+	EndDate         string    `json:"end_date,omitempty"`
+	Weeks           int       `json:"weeks"`
+	Active          bool      `json:"active"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+// ProgramHistoryEvent records a persistent chronological audit event on a Program
+// (plan updates, grouping changes, progression updates, and recurring schedule creates/edits/deletes).
+type ProgramHistoryEvent struct {
+	ID        string         `json:"id"`
+	ProgramID string         `json:"program_id"`
+	ClientID  string         `json:"client_id"`
+	ActorID   string         `json:"actor_id"`
+	ActorName string         `json:"actor_name"`
+	EventType string         `json:"event_type"`
+	Summary   string         `json:"summary"`
+	Details   map[string]any `json:"details,omitempty"`
+	CreatedAt time.Time      `json:"created_at"`
+}
+
 // Program represents a multi-week training plan assigned to a client.
 type Program struct {
-	ID                 string                    `json:"id"`
-	TrainerID          string                    `json:"trainer_id"`
-	ClientID           string                    `json:"client_id"`
-	Name               string                    `json:"name"`
-	Goal               string                    `json:"goal"`
-	Statement          string                    `json:"statement,omitempty"`
-	Weeks              int                       `json:"weeks"`
-	RecurrenceRule     *RecurrenceRule           `json:"recurrence_rule,omitempty"`
-	ScheduleWorkouts   []ProgramScheduledWorkout `json:"schedule_workouts,omitempty"`
-	NeedsPlanUpdate    bool                      `json:"needs_plan_update"`
-	ReviewIntervalDays int                       `json:"review_interval_days,omitempty"`
-	LastReviewedAt     *time.Time                `json:"last_reviewed_at,omitempty"`
-	Active             bool                      `json:"active"`
-	CreatedAt          time.Time                 `json:"created_at"`
-	UpdatedAt          time.Time                 `json:"updated_at,omitempty"`
+	ID                 string                     `json:"id"`
+	TrainerID          string                     `json:"trainer_id"`
+	ClientID           string                     `json:"client_id"`
+	Name               string                     `json:"name"`
+	Goal               string                     `json:"goal"`
+	Statement          string                     `json:"statement,omitempty"`
+	Weeks              int                        `json:"weeks"`
+	RecurrenceRule     *RecurrenceRule            `json:"recurrence_rule,omitempty"`
+	ScheduleWorkouts   []ProgramScheduledWorkout  `json:"schedule_workouts,omitempty"`
+	WorkoutGroups      []ProgramWorkoutGroup      `json:"workout_groups,omitempty"`
+	RecurringSchedules []ProgramRecurringSchedule `json:"recurring_schedules,omitempty"`
+	NeedsPlanUpdate    bool                       `json:"needs_plan_update"`
+	ReviewIntervalDays int                        `json:"review_interval_days,omitempty"`
+	LastReviewedAt     *time.Time                 `json:"last_reviewed_at,omitempty"`
+	Active             bool                       `json:"active"`
+	CreatedAt          time.Time                  `json:"created_at"`
+	UpdatedAt          time.Time                  `json:"updated_at,omitempty"`
 }
 
 // ProgramEntry is an immutable reverse-chronological entry (client_goal or trainer_plan).
@@ -294,6 +363,8 @@ type SessionWorkoutItem struct {
 type ScheduledSession struct {
 	ID                     string               `json:"id"`
 	ProgramID              string               `json:"program_id,omitempty"`
+	RecurringScheduleID    string               `json:"recurring_schedule_id,omitempty"`
+	WorkoutGroupID         string               `json:"workout_group_id,omitempty"`
 	ClientID               string               `json:"client_id"`
 	TrainerID              string               `json:"trainer_id"`
 	WorkoutID              string               `json:"workout_id,omitempty"`

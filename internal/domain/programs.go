@@ -14,6 +14,7 @@ import (
 
 func (s *Service) registerProgramRoutes(mux *http.ServeMux) {
 	reqAuth := s.deps.Auth.RequireAuth
+	s.registerProgramBuilderRoutes(mux)
 
 	// GET /api/fitness/programs — list programs scoped by client_id or group_id.
 	mux.Handle("GET /api/fitness/programs", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -30,7 +31,7 @@ func (s *Service) registerProgramRoutes(mux *http.ServeMux) {
 			if !allowed[p.ClientID] {
 				continue
 			}
-			out = append(out, cloneProgram(p))
+			out = append(out, s.enrichProgramLocked(p))
 		}
 		s.mu.RUnlock()
 		slices.SortFunc(out, func(a, b *Program) int {
@@ -98,7 +99,12 @@ func (s *Service) registerProgramRoutes(mux *http.ServeMux) {
 		if req.RecurrenceRule != nil && len(req.RecurrenceRule.DaysOfWeek) > 0 {
 			s.applyRecurrenceScheduleLocked(s.programs[req.ID], req.RecurrenceRule, "", now)
 		}
-		saved := cloneProgram(s.programs[req.ID])
+		s.recordProgramHistoryLocked(s.programs[req.ID], me, "program_created",
+			fmt.Sprintf("Created program %q", req.Name),
+			map[string]any{"name": req.Name, "statement": req.Statement, "weeks": req.Weeks},
+			now,
+		)
+		saved := s.enrichProgramLocked(s.programs[req.ID])
 		s.mu.Unlock()
 		writeJSON(w, http.StatusCreated, saved)
 	})))
@@ -164,8 +170,19 @@ func (s *Service) registerProgramRoutes(mux *http.ServeMux) {
 				prog.RecurrenceRule.Workouts = append([]ProgramScheduledWorkout(nil), prog.ScheduleWorkouts...)
 			}
 		}
-		prog.UpdatedAt = time.Now().UTC()
-		snap := cloneProgram(prog)
+		now := s.nextProgramHistoryTimeLocked(progID)
+		prog.UpdatedAt = now
+		s.recordProgramHistoryLocked(prog, me, "program_updated",
+			fmt.Sprintf("Updated program %q", prog.Name),
+			map[string]any{
+				"name":                 prog.Name,
+				"statement":            prog.Statement,
+				"active":               prog.Active,
+				"review_interval_days": prog.ReviewIntervalDays,
+			},
+			now,
+		)
+		snap := s.enrichProgramLocked(prog)
 		s.mu.Unlock()
 		writeJSON(w, http.StatusOK, snap)
 	})))
@@ -250,7 +267,7 @@ func (s *Service) registerProgramRoutes(mux *http.ServeMux) {
 			if !allowed[p.ClientID] {
 				continue
 			}
-			progs = append(progs, cloneProgram(p))
+			progs = append(progs, s.enrichProgramLocked(p))
 			progIDs[p.ID] = true
 			if p.Active && p.NeedsPlanUpdate {
 				needsReviewClientsSet[p.ClientID] = true
@@ -644,7 +661,19 @@ func (s *Service) registerProgramRoutes(mux *http.ServeMux) {
 			sessionsCreated, sessionsUpdated, _ = s.applyRecurrenceScheduleLocked(prog, normRule, strings.TrimSpace(req.WorkoutTitle), nowWall)
 		}
 
-		progSnap = cloneProgram(prog)
+		histNow := s.nextProgramHistoryTimeLocked(prog.ID)
+		evType := "program_updated"
+		evSummary := fmt.Sprintf("Updated program %q", prog.Name)
+		if req.CreateNew || progID == "" {
+			evType = "program_created"
+			evSummary = fmt.Sprintf("Created program %q", prog.Name)
+		}
+		s.recordProgramHistoryLocked(prog, me, evType, evSummary, map[string]any{
+			"name":      prog.Name,
+			"statement": prog.Statement,
+		}, histNow)
+
+		progSnap = s.enrichProgramLocked(prog)
 		entrySnap = cloneProgramEntry(entry)
 		sessionsSnap = s.listProgramSessionsLocked(prog.ID)
 		s.mu.Unlock()
