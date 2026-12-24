@@ -191,14 +191,21 @@ func TestSSOHandoffTurnstileAndAdminOnlyAppSwitcherIsolation(t *testing.T) {
 		t.Fatalf("expected 403 for non-allowlisted SSO handoff user, got %d", rec.Code)
 	}
 
-	// 3. Turnstile enforced on human /auth/google/start; /healthz, /.well-known/*, and /mcp remain exempt.
-	rec = doHandlerReq(t, handler, http.MethodGet, "/auth/google/start?next=/", nil, nil)
-	if rec.Code != http.StatusBadRequest && rec.Code != http.StatusForbidden {
-		t.Fatalf("expected 400/403 without Turnstile token on /auth/google/start, got %d", rec.Code)
+	// 3. Turnstile enforced on human /auth/google/start (v0.8.1+ redirects interactive GET without token to SignInCard;
+	// POST without token or forged token fails closed with 403); /healthz, /.well-known/*, and /mcp remain exempt.
+	rec = doHandlerReq(t, handler, http.MethodGet, "/auth/google/start?next=/schedule", nil, nil)
+	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/?next=%2Fschedule" {
+		t.Fatalf("expected 302 SignInCard redirect on GET /auth/google/start without Turnstile token, got %d loc=%q",
+			rec.Code, rec.Header().Get("Location"))
+	}
+	rec = doHandlerReq(t, handler, http.MethodPost, "/auth/google/start", nil, map[string]any{"next": "/"})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on POST /auth/google/start without Turnstile token, got %d", rec.Code)
 	}
 	rec = doHandlerReq(t, handler, http.MethodGet, "/auth/google/start?next=/&cf_turnstile_response=valid-turnstile-token", nil, nil)
-	if rec.Code != http.StatusFound {
-		t.Fatalf("expected 302 with valid Turnstile token on /auth/google/start, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusFound || !strings.Contains(rec.Header().Get("Location"), "accounts.google.com") {
+		t.Fatalf("expected 302 to Google OIDC with valid Turnstile token on /auth/google/start, got %d loc=%q",
+			rec.Code, rec.Header().Get("Location"))
 	}
 	// Exempt endpoints:
 	rec = doHandlerReq(t, handler, http.MethodGet, "/healthz", nil, nil)
