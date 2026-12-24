@@ -1,6 +1,7 @@
 <script lang="ts">
   import { apiFetch } from '$lib/mwap/api.js';
   import { scopeStore } from '$lib/fitness/scope.svelte.js';
+  import ProgramBuilderWorkspace from '$lib/components/ProgramBuilderWorkspace.svelte';
 
   interface ProgramScheduledWorkout {
     workout_id: string;
@@ -36,6 +37,8 @@
     weeks: number;
     recurrence_rule?: RecurrenceRule;
     schedule_workouts?: ProgramScheduledWorkout[];
+    workout_groups?: Array<{ id: string; name: string; workouts?: unknown[] }>;
+    recurring_schedules?: Array<{ id: string; name: string }>;
     needs_plan_update: boolean;
     review_interval_days?: number;
     last_reviewed_at?: string;
@@ -62,10 +65,6 @@
     id: string;
     title: string;
     category: string;
-    default_sets?: number;
-    default_reps?: number;
-    default_weight?: number;
-    weight_unit?: string;
   }
 
   interface ThreadResponse {
@@ -108,6 +107,9 @@
   let pickWorkoutId = $state('');
   let savingProgram = $state(false);
   let busyProgramId = $state('');
+  let builderProgramId = $state('');
+
+  const builderProgram = $derived(programs.find((p) => p.id === builderProgramId) ?? null);
 
   const clientGoalsEntries = $derived(entries.filter((e) => e.entry_type === 'client_goal'));
   const latestClientGoal = $derived(clientGoalsEntries[0] ?? null);
@@ -269,10 +271,10 @@
         slot_day: '',
         start_week: 1,
         repeat_every_weeks: 1,
-        default_sets: wkt.default_sets || 3,
-        default_reps: wkt.default_reps || 10,
-        default_weight: wkt.default_weight || 0,
-        unit: wkt.weight_unit || 'lb',
+        default_sets: 3,
+        default_reps: 10,
+        default_weight: 0,
+        unit: 'lb',
         increase_every_n: 0,
         increase_amount: 0
       }
@@ -321,7 +323,7 @@
         payload.schedule_workouts = scheduleWorkouts;
       }
 
-      const res = await apiFetch<{ sessions_created?: number }>('/api/fitness/programs/plans', {
+      const res = await apiFetch<{ program?: Program; sessions_created?: number }>('/api/fitness/programs/plans', {
         method: 'POST',
         body: JSON.stringify(payload)
       });
@@ -330,6 +332,9 @@
         ? `Program saved (${res.sessions_created} sessions scheduled).`
         : 'Program saved.';
       await loadPage();
+      if (!editingProgramId && res.program?.id) {
+        builderProgramId = res.program.id;
+      }
       await scopeStore.refresh();
     } catch (err) {
       errorMsg = err instanceof Error ? err.message : 'Unable to save program';
@@ -384,7 +389,15 @@
 <div class="stack program-page">
   <section class="mwap-card row" style="justify-content:space-between;">
     <h1 style="margin:0;">Program</h1>
-    {#if scopeStore.isTrainer}
+    {#if scopeStore.isTrainer && builderProgram}
+    <ProgramBuilderWorkspace
+      program={builderProgram}
+      clientName={clientNameFor(builderProgram.client_id)}
+      {workoutOptions}
+      onClose={() => (builderProgramId = '')}
+      onChanged={() => void loadPage()}
+    />
+  {:else if scopeStore.isTrainer}
       <button type="button" class="mwap-btn mwap-btn-primary" onclick={openAddProgramModal}>
         + Add Program
       </button>
@@ -398,7 +411,15 @@
     <div class="mwap-card banner-ok" role="status" aria-live="polite">{statusMsg}</div>
   {/if}
 
-  {#if scopeStore.isTrainer}
+  {#if scopeStore.isTrainer && builderProgram}
+    <ProgramBuilderWorkspace
+      program={builderProgram}
+      clientName={clientNameFor(builderProgram.client_id)}
+      {workoutOptions}
+      onClose={() => (builderProgramId = '')}
+      onChanged={() => void loadPage()}
+    />
+  {:else if scopeStore.isTrainer}
     <!-- TRAINER PROGRAM LIST VIEW -->
     {#if !loading && programs.length === 0 && (!scopeStore.selectedClient || clientGoalsEntries.length === 0)}
       <!-- Intentionally clean blank state for a new client or no programs yet -->
@@ -438,6 +459,12 @@
                         <span class="pill pill-warn">Review Due</span>
                       {/if}
                     </div>
+                    {#if prog.workout_groups?.length || prog.recurring_schedules?.length}
+                      <div class="muted" style="margin-top:0.2rem;">
+                        {prog.workout_groups?.length ?? 0} workout group{(prog.workout_groups?.length ?? 0) === 1 ? '' : 's'}
+                        · {prog.recurring_schedules?.length ?? 0} recurring schedule{(prog.recurring_schedules?.length ?? 0) === 1 ? '' : 's'}
+                      </div>
+                    {/if}
                     {#if prog.recurrence_rule?.days_of_week?.length}
                       <div class="muted" style="margin-top:0.2rem;">
                         {formatRuleSummary(prog.recurrence_rule)}
@@ -448,8 +475,15 @@
                     {/if}
                   </div>
                   <div class="row">
+                    <button
+                      type="button"
+                      class="mwap-btn mwap-btn-primary"
+                      onclick={() => (builderProgramId = prog.id)}
+                    >
+                      Open Builder
+                    </button>
                     <button type="button" class="mwap-btn" onclick={() => openEditProgramModal(prog)}>
-                      Edit
+                      Quick Edit
                     </button>
                     <button
                       type="button"
@@ -489,7 +523,10 @@
                     <span class="pill">{clientNameFor(prog.client_id)}</span>
                   </div>
                   <div class="row">
-                    <button type="button" class="mwap-btn" onclick={() => openEditProgramModal(prog)}>Edit</button>
+                    <button type="button" class="mwap-btn mwap-btn-primary" onclick={() => (builderProgramId = prog.id)}>
+                      Open Builder
+                    </button>
+                    <button type="button" class="mwap-btn" onclick={() => openEditProgramModal(prog)}>Quick Edit</button>
                     <button
                       type="button"
                       class="mwap-btn"
@@ -521,7 +558,10 @@
                     <span class="pill">Inactive</span>
                   </div>
                   <div class="row">
-                    <button type="button" class="mwap-btn" onclick={() => openEditProgramModal(prog)}>Edit</button>
+                    <button type="button" class="mwap-btn mwap-btn-primary" onclick={() => (builderProgramId = prog.id)}>
+                      Open Builder
+                    </button>
+                    <button type="button" class="mwap-btn" onclick={() => openEditProgramModal(prog)}>Quick Edit</button>
                     <button
                       type="button"
                       class="mwap-btn"

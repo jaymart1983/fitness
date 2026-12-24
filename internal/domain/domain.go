@@ -48,9 +48,12 @@ type Service struct {
 	messages          map[string][]*Message
 	scheduledMessages map[string]*ScheduledMessage
 
-	// Issue #4: Programs & Reverse-Chronological Entries
-	programs       map[string]*Program
-	programEntries map[string][]*ProgramEntry
+	// Issue #4: Programs, Reverse-Chronological Entries, Workout Groupings, Recurring Schedules & History
+	programs                  map[string]*Program
+	programEntries            map[string][]*ProgramEntry
+	programWorkoutGroups      map[string][]*ProgramWorkoutGroup
+	programRecurringSchedules map[string][]*ProgramRecurringSchedule
+	programHistory            map[string][]*ProgramHistoryEvent
 
 	// Issue #5: Scheduled Sessions & Workout Logs
 	sessions    map[string]*ScheduledSession
@@ -90,8 +93,11 @@ func Register(mux *http.ServeMux, deps Dependencies) *Service {
 		messageThreads:    make(map[string]*MessageThread),
 		messages:          make(map[string][]*Message),
 		scheduledMessages: make(map[string]*ScheduledMessage),
-		programs:          make(map[string]*Program),
-		programEntries:    make(map[string][]*ProgramEntry),
+		programs:                  make(map[string]*Program),
+		programEntries:            make(map[string][]*ProgramEntry),
+		programWorkoutGroups:      make(map[string][]*ProgramWorkoutGroup),
+		programRecurringSchedules: make(map[string][]*ProgramRecurringSchedule),
+		programHistory:            make(map[string][]*ProgramHistoryEvent),
 		sessions:          make(map[string]*ScheduledSession),
 		sessionLogs:       make(map[string][]*SessionWorkoutLog),
 		workouts:          make(map[string]*Workout),
