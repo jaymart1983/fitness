@@ -1,6 +1,7 @@
 <script lang="ts">
   import { apiFetch } from '$lib/mwap/api.js';
   import { scopeStore } from '$lib/fitness/scope.svelte.js';
+  import MediaAttachmentInput from '$lib/components/MediaAttachmentInput.svelte';
   import VideoTimelineEditor, { type ExportResult } from '$lib/mwap/components/VideoTimelineEditor.svelte';
 
   interface SessionWorkoutLog {
@@ -81,10 +82,6 @@
   let category = $state('Strength');
   let difficulty = $state('intermediate');
   let isGlobal = $state(false);
-  let defaultSets = $state(3);
-  let defaultReps = $state(10);
-  let defaultWeight = $state(0);
-  let weightUnit = $state<'lb' | 'kg'>('lb');
   let cuesText = $state('');
   let selectedEquipmentIds = $state<string[]>([]);
   let customEquipmentText = $state('');
@@ -101,7 +98,6 @@
 
   let saving = $state(false);
   let uploadingPhotos = $state(false);
-  let uploadingAudio = $state(false);
 
   // Client expandable prior logs state
   let expandedLogs = $state<Record<string, boolean>>({});
@@ -116,10 +112,6 @@
     category = 'Strength';
     difficulty = 'intermediate';
     isGlobal = false;
-    defaultSets = 3;
-    defaultReps = 10;
-    defaultWeight = 0;
-    weightUnit = 'lb';
     cuesText = '';
     selectedEquipmentIds = [];
     customEquipmentText = '';
@@ -155,10 +147,6 @@
     category = wkt.category || 'Strength';
     difficulty = wkt.difficulty || 'intermediate';
     isGlobal = wkt.is_global;
-    defaultSets = wkt.default_sets ?? 3;
-    defaultReps = wkt.default_reps ?? 10;
-    defaultWeight = wkt.default_weight ?? 0;
-    weightUnit = wkt.weight_unit === 'kg' ? 'kg' : 'lb';
     cuesText = (wkt.coaching_cues ?? []).join('\n');
 
     const matchedIds = new Set(wkt.equipment_catalog_ids ?? []);
@@ -272,23 +260,6 @@
     photoAssetIds = photoAssetIds.filter((p) => p !== id);
   }
 
-  async function handleAudioUpload(e: Event) {
-    const input = e.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
-    uploadingAudio = true;
-    errorMsg = '';
-    try {
-      audioAssetId = await uploadBlob(file);
-      statusMsg = 'Audio coaching clip uploaded.';
-    } catch (err) {
-      errorMsg = err instanceof Error ? err.message : 'Audio upload failed';
-    } finally {
-      uploadingAudio = false;
-      input.value = '';
-    }
-  }
-
   function toggleEquipment(id: string) {
     if (selectedEquipmentIds.includes(id)) {
       selectedEquipmentIds = selectedEquipmentIds.filter((x) => x !== id);
@@ -331,10 +302,6 @@
         difficulty,
         is_global: editingLockedGlobal ? true : isGlobal,
         visibility: editingLockedGlobal || isGlobal ? 'global' : 'private',
-        default_sets: Math.max(0, Number(defaultSets) || 0),
-        default_reps: Math.max(0, Number(defaultReps) || 0),
-        default_weight: Math.max(0, Number(defaultWeight) || 0),
-        weight_unit: weightUnit,
         coaching_cues: cuesText
           .split('\n')
           .map((s) => s.trim())
@@ -576,32 +543,6 @@
         </div>
       </div>
 
-      <!-- Default Sets, Reps & Weight -->
-      <fieldset class="fieldset-box">
-        <legend>Default Sets, Reps &amp; Weight</legend>
-        <div class="defaults-grid">
-          <label class="stack">
-            <span>Default Sets</span>
-            <input class="mwap-input" type="number" min="0" max="50" bind:value={defaultSets} />
-          </label>
-          <label class="stack">
-            <span>Default Reps</span>
-            <input class="mwap-input" type="number" min="0" max="500" bind:value={defaultReps} />
-          </label>
-          <label class="stack">
-            <span>Default Weight</span>
-            <input class="mwap-input" type="number" min="0" step="0.5" bind:value={defaultWeight} />
-          </label>
-          <label class="stack">
-            <span>Unit</span>
-            <select class="mwap-input" bind:value={weightUnit}>
-              <option value="lb">lb</option>
-              <option value="kg">kg</option>
-            </select>
-          </label>
-        </div>
-      </fieldset>
-
       <!-- n+1 Equipment Multi-Select Picker -->
       <fieldset class="fieldset-box">
         <legend>Required Equipment (n+1 — leave unselected for Bodyweight)</legend>
@@ -683,37 +624,17 @@
           </div>
 
           <div class="stack">
-            <label class="stack">
-              <span>Audio Coaching Clip</span>
-              <input
-                class="mwap-input"
-                type="file"
-                accept="audio/*"
-                disabled={uploadingAudio}
-                onchange={handleAudioUpload}
-              />
-            </label>
-            {#if audioAssetId}
-              <div class="row">
-                <audio controls src="/api/media/{encodeURIComponent(audioAssetId)}" class="audio-player"></audio>
-                <button type="button" class="mwap-btn" onclick={() => (audioAssetId = '')}>Remove Audio</button>
-              </div>
-            {/if}
-            {#if videoAssetId}
-              <div class="row">
-                <span class="pill">Studio video attached</span>
-                <button
-                  type="button"
-                  class="mwap-btn"
-                  onclick={() => {
-                    videoAssetId = '';
-                    thumbnailAssetId = '';
-                  }}
-                >
-                  Clear Video
-                </button>
-              </div>
-            {/if}
+            <MediaAttachmentInput
+              kind="audio"
+              label="Audio Coaching Clip"
+              bind:value={audioAssetId}
+            />
+            <MediaAttachmentInput
+              kind="video"
+              label="Demo Video"
+              hint="Upload a video, record directly from your camera, or export from the Studio above."
+              bind:value={videoAssetId}
+            />
           </div>
         </div>
       </fieldset>
@@ -788,7 +709,7 @@
       </fieldset>
 
       <div class="row">
-        <button type="submit" class="mwap-btn mwap-btn-primary" disabled={saving || uploadingPhotos || uploadingAudio}>
+        <button type="submit" class="mwap-btn mwap-btn-primary" disabled={saving || uploadingPhotos}>
           {#if saving}
             Saving…
           {:else if editingId}
@@ -843,11 +764,6 @@
                   <span class="pill">Private</span>
                 {/if}
               </div>
-            </div>
-
-            <div class="defaults-badge">
-              <span>{wkt.default_sets || 3}×{wkt.default_reps || 10}</span>
-              <span class="muted">{formatWeight(wkt.default_weight, wkt.weight_unit)}</span>
             </div>
           </div>
 
@@ -943,7 +859,7 @@
               {/if}
             </div>
           {:else if !scopeStore.isTrainer}
-            <div class="muted" style="font-size:0.82rem;">No prior recorded sessions yet — default target shown above.</div>
+            <div class="muted" style="font-size:0.82rem;">No prior recorded sessions yet.</div>
           {/if}
 
           <!-- Trainer Footer: Client Visibility + Edit/Delete -->
@@ -1008,11 +924,6 @@
     font-size: 0.9rem;
     padding: 0 0.35rem;
   }
-  .defaults-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-    gap: 0.75rem;
-  }
   .picker-grid {
     display: flex;
     flex-wrap: wrap;
@@ -1039,14 +950,6 @@
   }
   .workout-title {
     font-size: 1.05rem;
-  }
-  .defaults-badge {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    font-weight: 600;
-    font-size: 0.9rem;
-    white-space: nowrap;
   }
   .author-line {
     font-size: 0.82rem;

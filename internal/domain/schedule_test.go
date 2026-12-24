@@ -492,3 +492,81 @@ func TestScheduleAIGenerateAndActiveWorkoutWindow(t *testing.T) {
 		t.Fatal("expected active=false for canceled session")
 	}
 }
+
+func TestSmartPriorSessionDefaultsFallback(t *testing.T) {
+	mux, _, trainerCookie, _, clientCookie, clientID, programID := setupTrainerClientAndProgram(t)
+
+	// 1. Create a pure Workout Library exercise definition (no sets/reps/weight on the library card).
+	wRec := doAuthRequest(t, mux, http.MethodPost, "/api/fitness/workouts", trainerCookie, map[string]any{
+		"title":              "Incline Dumbbell Press",
+		"category":           "Upper Push",
+		"difficulty":         "intermediate",
+		"assign_all_clients": true,
+	})
+	if wRec.Code != http.StatusCreated {
+		t.Fatalf("create library workout failed: %d %s", wRec.Code, wRec.Body.String())
+	}
+	var wkt WorkoutView
+	_ = json.Unmarshal(wRec.Body.Bytes(), &wkt)
+
+	// 2. Schedule an earlier session with trainer-set targets (4x8 @ 45 lb) — no logs yet.
+	s1Rec := doAuthRequest(t, mux, http.MethodPost, "/api/fitness/schedule", trainerCookie, map[string]any{
+		"client_id":      clientID,
+		"program_id":     programID,
+		"workout_title":  "Upper Push A",
+		"scheduled_date": "2026-12-20",
+		"start_time":     "09:00",
+		"focus_text":     "Control eccentric phase.",
+		"primary_workouts": []map[string]any{
+			{
+				"workout_id":    wkt.ID,
+				"workout_title": wkt.Title,
+				"target_sets":   4,
+				"target_reps":   8,
+				"target_weight": 45,
+				"unit":          "lb",
+			},
+		},
+	})
+	if s1Rec.Code != http.StatusCreated {
+		t.Fatalf("create prior session failed: %d %s", s1Rec.Code, s1Rec.Body.String())
+	}
+	var ses1 ScheduledSession
+	_ = json.Unmarshal(s1Rec.Body.Bytes(), &ses1)
+
+	// 3. Query prior-history before logging -> auto-defaults from most recent prior session targets (4x8 @ 45 lb).
+	hRec := doAuthRequest(t, mux, http.MethodGet, "/api/fitness/schedule/prior-history?client_id="+clientID+"&workout_id="+wkt.ID, trainerCookie, nil)
+	if hRec.Code != http.StatusOK {
+		t.Fatalf("prior-history failed: %d %s", hRec.Code, hRec.Body.String())
+	}
+	var hResp struct {
+		UsedPriorNumbers bool               `json:"used_prior_numbers"`
+		Suggested        SessionWorkoutItem `json:"suggested"`
+	}
+	_ = json.Unmarshal(hRec.Body.Bytes(), &hResp)
+	if !hResp.UsedPriorNumbers || hResp.Suggested.TargetSets != 4 || hResp.Suggested.TargetReps != 8 || hResp.Suggested.TargetWeight != 45 {
+		t.Fatalf("expected prior session targets 4x8 @ 45 lb, got %+v", hResp)
+	}
+
+	// 4. Client logs actual performance (4x10 @ 50 lb) -> subsequent prior-history prefers logged values!
+	logRec := doAuthRequest(t, mux, http.MethodPost, "/api/fitness/schedule/"+ses1.ID+"/logs", clientCookie, map[string]any{
+		"workout_id":      wkt.ID,
+		"recorded_sets":   4,
+		"recorded_reps":   10,
+		"recorded_weight": 50,
+		"unit":            "lb",
+		"completed":       true,
+	})
+	if logRec.Code != http.StatusCreated {
+		t.Fatalf("record log failed: %d %s", logRec.Code, logRec.Body.String())
+	}
+	hRec2 := doAuthRequest(t, mux, http.MethodGet, "/api/fitness/schedule/prior-history?client_id="+clientID+"&workout_id="+wkt.ID, trainerCookie, nil)
+	var hResp2 struct {
+		UsedPriorNumbers bool               `json:"used_prior_numbers"`
+		Suggested        SessionWorkoutItem `json:"suggested"`
+	}
+	_ = json.Unmarshal(hRec2.Body.Bytes(), &hResp2)
+	if !hResp2.UsedPriorNumbers || hResp2.Suggested.TargetSets != 4 || hResp2.Suggested.TargetReps != 10 || hResp2.Suggested.TargetWeight != 50 {
+		t.Fatalf("expected logged values 4x10 @ 50 lb, got %+v", hResp2)
+	}
+}

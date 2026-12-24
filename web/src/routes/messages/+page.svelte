@@ -96,7 +96,6 @@
   let loading = $state(false);
   let errorMsg = $state('');
   let statusMsg = $state('');
-  let trainerEmail = $state('');
   let panes = $state<Record<Channel, ThreadView[]>>({ email: [], sms: [], chat: [] });
   let unifiedMessages = $state<UnifiedMessage[]>([]);
   let scheduledMessages = $state<ScheduledMessage[]>([]);
@@ -104,7 +103,7 @@
   let workouts = $state<WorkoutOption[]>([]);
 
   // Trainer sub-tab
-  let trainerTab = $state<'inbox' | 'scheduled' | 'form_checks'>('inbox');
+  let trainerTab = $state<'inbox' | 'scheduled'>('inbox');
 
   // Trainer 3-pane compose state
   let composeRecipients = $state<Record<Channel, string[]>>({ email: [], sms: [], chat: [] });
@@ -141,7 +140,6 @@
   let selectedWorkoutId = $state('');
   let formCheckNotes = $state('');
   let uploadingFormCheck = $state(false);
-  let reviewDrafts = $state<Record<string, string>>({});
 
   // Clients in the currently selected scope (for Trainer multi-recipient picker)
   const scopedClients = $derived.by<ClientRosterEntry[]>(() => {
@@ -189,7 +187,6 @@
       const qs = buildScopeQuery();
       const [msgRes, fcRes, wktRes] = await Promise.all([
         apiFetch<{
-          trainer_email: string;
           panes: Record<Channel, ThreadView[]>;
           unified_messages: UnifiedMessage[];
           scheduled_messages: ScheduledMessage[];
@@ -197,7 +194,6 @@
         apiFetch<{ form_checks: FormCheck[] }>(`/api/fitness/form-checks${qs}`).catch(() => ({ form_checks: [] })),
         apiFetch<{ workouts: WorkoutOption[] }>('/api/fitness/workouts').catch(() => ({ workouts: [] }))
       ]);
-      trainerEmail = msgRes.trainer_email ?? '';
       panes = {
         email: msgRes.panes?.email ?? [],
         sms: msgRes.panes?.sms ?? [],
@@ -491,17 +487,6 @@
     }
   }
 
-  async function submitFormCheckReview(fcId: string) {
-    const fb = (reviewDrafts[fcId] ?? '').trim();
-    if (!fb) return;
-    await apiFetch(`/api/fitness/form-checks/${encodeURIComponent(fcId)}/review`, {
-      method: 'POST',
-      body: JSON.stringify({ trainer_feedback: fb, post_to_chat: true })
-    });
-    reviewDrafts = { ...reviewDrafts, [fcId]: '' };
-    await loadMessages();
-  }
-
   function formatTime(iso: string): string {
     if (!iso) return '';
     try {
@@ -552,9 +537,6 @@
   <section class="mwap-card row" style="justify-content:space-between;">
     <div class="row">
       <h1 style="margin:0;">Messages</h1>
-      {#if scopeStore.isTrainer && trainerEmail}
-        <span class="pill" title="Outbound app email address">From: {trainerEmail}</span>
-      {/if}
     </div>
 
     {#if scopeStore.isTrainer}
@@ -565,7 +547,7 @@
           class:mwap-btn-primary={trainerTab === 'inbox'}
           onclick={() => (trainerTab = 'inbox')}
         >
-          3-Pane Inbox
+          Inbox
         </button>
         <button
           type="button"
@@ -574,14 +556,6 @@
           onclick={() => (trainerTab = 'scheduled')}
         >
           Scheduled ({scheduledMessages.length})
-        </button>
-        <button
-          type="button"
-          class="mwap-btn"
-          class:mwap-btn-primary={trainerTab === 'form_checks'}
-          onclick={() => (trainerTab = 'form_checks')}
-        >
-          Form Checks ({formChecks.length})
         </button>
       </div>
     {/if}
@@ -962,62 +936,6 @@
           {/if}
         </section>
       </div>
-    {:else}
-      <!-- Trainer Form Checks Review Tab -->
-      <section class="mwap-card stack">
-        <h2 style="margin:0;">Client Form Checks ({formChecks.length})</h2>
-        {#if formChecks.length === 0}
-          <p class="muted" style="margin:0;">No form checks in this scope yet.</p>
-        {:else}
-          <div class="grid-2">
-            {#each formChecks as fc (fc.id)}
-              <article class="thread-card stack">
-                <div class="row" style="justify-content:space-between;">
-                  <strong>{fc.workout_title}</strong>
-                  <span class="pill">{fc.status}</span>
-                </div>
-                <a href="/api/media/{encodeURIComponent(fc.media_asset_id)}" target="_blank" rel="noreferrer">
-                  <img
-                    src="/api/media/{encodeURIComponent(fc.media_asset_id)}"
-                    alt="Client form check"
-                    class="form-check-img"
-                  />
-                </a>
-                {#if fc.client_notes}
-                  <p class="muted" style="margin:0;">Client note: {fc.client_notes}</p>
-                {/if}
-                {#if fc.ai_evaluation}
-                  <div class="ai-box">
-                    <SafeMarkdown content={fc.ai_evaluation} />
-                  </div>
-                {/if}
-                {#if fc.trainer_feedback}
-                  <p style="margin:0;"><strong>Trainer Feedback:</strong> {fc.trainer_feedback}</p>
-                {:else}
-                  <div class="stack">
-                    <textarea
-                      class="mwap-input"
-                      rows="2"
-                      placeholder="Write coaching feedback to post to client chat…"
-                      value={reviewDrafts[fc.id] ?? ''}
-                      oninput={(e) => {
-                        reviewDrafts = { ...reviewDrafts, [fc.id]: (e.currentTarget as HTMLTextAreaElement).value };
-                      }}
-                    ></textarea>
-                    <button
-                      type="button"
-                      class="mwap-btn mwap-btn-primary"
-                      onclick={() => submitFormCheckReview(fc.id)}
-                    >
-                      Send Feedback to Chat
-                    </button>
-                  </div>
-                {/if}
-              </article>
-            {/each}
-          </div>
-        {/if}
-      </section>
     {/if}
   {:else}
     <!-- CLIENT VIEW: Single Unified Thread Pane across Chat, Email, SMS + Form Check Upload -->
