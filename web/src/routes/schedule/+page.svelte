@@ -126,6 +126,33 @@
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   }
 
+  interface AvailableTimeSlot {
+    start_time: string;
+    end_time: string;
+    label: string;
+  }
+
+  interface BookedWindow {
+    session_id?: string;
+    start_time: string;
+    end_time: string;
+    title?: string;
+    reason: string;
+  }
+
+  interface AvailableSlotsResponse {
+    date: string;
+    client_id: string;
+    client_name: string;
+    duration_minutes: number;
+    day_start: string;
+    day_end: string;
+    booked: BookedWindow[];
+    available_slots: AvailableTimeSlot[];
+  }
+
+  const DURATION_OPTIONS = [30, 45, 60, 90, 120] as const;
+
   let viewMode = $state<'calendar' | 'list'>('calendar');
   let loading = $state(false);
   let statusBanner = $state('');
@@ -137,11 +164,17 @@
   let programs = $state<ProgramItem[]>([]);
   let workouts = $state<WorkoutOption[]>([]);
 
-  // Calendar state
+  // Calendar-first & Client Available Slots state
   const nowDate = new Date();
   let calYear = $state(nowDate.getFullYear());
   let calMonth = $state(nowDate.getMonth()); // 0-indexed
   let selectedSessionId = $state('');
+  let slotDuration = $state<number>(60);
+  let selectedDay = $state('');
+  let slotClientId = $state('');
+  let loadingSlots = $state(false);
+  let slotsData = $state<AvailableSlotsResponse | null>(null);
+  let slotsError = $state('');
 
   // Trainer Add/Edit Session form
   let showTrainerForm = $state(false);
@@ -235,6 +268,11 @@
 
   const selectedSession = $derived(sessions.find((s) => s.id === selectedSessionId) ?? null);
 
+  const effectiveSlotClientId = $derived.by(() => {
+    if (!scopeStore.isTrainer) return scopeStore.me?.user_id || '';
+    return scopeStore.selectedClientId || slotClientId || scopeStore.myClients[0]?.user_id || '';
+  });
+
   const clientPrograms = $derived(
     programs.filter((p) => !formClientId || p.client_id === formClientId)
   );
@@ -307,15 +345,74 @@
     logDrafts = next;
   }
 
-  function openNewTrainerSession() {
+  async function loadAvailableSlots(dateStr: string, durationMin: number, clientId: string) {
+    if (!dateStr || !scopeStore.authenticated) return;
+    if (scopeStore.isTrainer && !clientId) {
+      slotsData = null;
+      return;
+    }
+    loadingSlots = true;
+    slotsError = '';
+    try {
+      const qs = new URLSearchParams({
+        date: dateStr,
+        duration_minutes: String(durationMin)
+      });
+      if (clientId) qs.set('client_id', clientId);
+      slotsData = await apiFetch<AvailableSlotsResponse>(
+        `/api/fitness/schedule/available-slots?${qs.toString()}`
+      );
+    } catch (err) {
+      slotsError = err instanceof Error ? err.message : 'Unable to load available time slots';
+      slotsData = null;
+    } finally {
+      loadingSlots = false;
+    }
+  }
+
+  function selectCalendarDay(dateStr: string) {
+    if (!dateStr) return;
+    if (selectedDay === dateStr) {
+      selectedDay = '';
+      slotsData = null;
+      return;
+    }
+    selectedDay = dateStr;
+    void loadAvailableSlots(dateStr, slotDuration, effectiveSlotClientId);
+  }
+
+  function pickAvailableSlot(slot: AvailableTimeSlot) {
+    if (!selectedDay) return;
+    if (scopeStore.isTrainer) {
+      openNewTrainerSession({
+        date: selectedDay,
+        startTime: slot.start_time,
+        duration: slotDuration,
+        clientId: effectiveSlotClientId
+      });
+    } else {
+      selfDate = selectedDay;
+      selfStartTime = slot.start_time;
+      selfDuration = slotDuration;
+      showSelfForm = true;
+      errorBanner = '';
+    }
+  }
+
+  function openNewTrainerSession(prefill?: {
+    date?: string;
+    startTime?: string;
+    duration?: number;
+    clientId?: string;
+  }) {
     editingSessionId = '';
-    formClientId = scopeStore.effectiveClientId || scopeStore.myClients[0]?.user_id || '';
+    formClientId = prefill?.clientId || scopeStore.effectiveClientId || scopeStore.myClients[0]?.user_id || '';
     const matching = programs.filter((p) => !formClientId || p.client_id === formClientId);
     formProgramId = matching[0]?.id ?? '';
     formTitle = '';
-    formDate = todayISO();
-    formStartTime = '09:00';
-    formDuration = 60;
+    formDate = prefill?.date || selectedDay || todayISO();
+    formStartTime = prefill?.startTime || '09:00';
+    formDuration = prefill?.duration || slotDuration || 60;
     formFocusText = '';
     formFocusVideoId = '';
     formFocusAudioId = '';
@@ -865,6 +962,16 @@
       void loadSchedule();
     }
   });
+
+  $effect(() => {
+    const d = selectedDay;
+    const dur = slotDuration;
+    const cid = effectiveSlotClientId;
+    const _sessionCount = sessions.length;
+    if (scopeStore.authenticated && d && _sessionCount >= 0) {
+      void loadAvailableSlots(d, dur, cid);
+    }
+  });
 </script>
 
 <div class="stack">
@@ -894,7 +1001,7 @@
       </div>
 
       {#if scopeStore.isTrainer}
-        <button type="button" class="mwap-btn mwap-btn-primary" onclick={openNewTrainerSession}>
+        <button type="button" class="mwap-btn mwap-btn-primary" onclick={() => openNewTrainerSession()}>
           + Add Session
         </button>
       {:else}
@@ -910,6 +1017,152 @@
   {/if}
   {#if errorBanner}
     <div class="mwap-card banner-err" role="alert">{errorBanner}</div>
+  {/if}
+
+  <!-- Calendar-First View at Top + Session Duration Dropdown + Click-Day Client Available Slots Drawer -->
+  {#if viewMode === 'calendar'}
+    <section class="mwap-card stack">
+      <div class="row cal-toolbar" style="justify-content:space-between;">
+        <div class="row">
+          <h2 style="margin:0;">{monthLabel}</h2>
+          <label class="row duration-picker">
+            <span class="muted">Duration</span>
+            <select class="mwap-input compact-select" bind:value={slotDuration} aria-label="Session duration">
+              {#each DURATION_OPTIONS as mins (mins)}
+                <option value={mins}>{mins} min</option>
+              {/each}
+            </select>
+          </label>
+          {#if scopeStore.isTrainer && !scopeStore.selectedClientId && scopeStore.myClients.length > 0}
+            <label class="row duration-picker">
+              <span class="muted">Client Slots</span>
+              <select
+                class="mwap-input compact-select"
+                value={effectiveSlotClientId}
+                onchange={(e) => (slotClientId = (e.currentTarget as HTMLSelectElement).value)}
+                aria-label="Client for available slots"
+              >
+                {#each scopeStore.myClients as cli (cli.user_id)}
+                  <option value={cli.user_id}>{cli.display_name}</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
+        </div>
+        <div class="row">
+          <button type="button" class="mwap-btn" onclick={prevMonth}>Prev</button>
+          <button
+            type="button"
+            class="mwap-btn"
+            onclick={() => {
+              const t = new Date();
+              calYear = t.getFullYear();
+              calMonth = t.getMonth();
+            }}
+          >
+            Today
+          </button>
+          <button type="button" class="mwap-btn" onclick={nextMonth}>Next</button>
+        </div>
+      </div>
+
+      <div class="cal-grid" role="grid" aria-label="Monthly workout calendar">
+        {#each ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as dow (dow)}
+          <div class="cal-dow">{dow}</div>
+        {/each}
+        {#each calendarDays as cell, i (cell.date || 'empty-' + i)}
+          <div
+            class="cal-cell"
+            class:cal-empty={!cell.inMonth}
+            class:cal-today={cell.date === todayISO()}
+            class:cal-selected-day={cell.inMonth && selectedDay === cell.date}
+          >
+            {#if cell.inMonth}
+              <button
+                type="button"
+                class="cal-day-btn"
+                aria-expanded={selectedDay === cell.date}
+                onclick={() => selectCalendarDay(cell.date)}
+              >
+                <span class="cal-day-num">{cell.dayNum}</span>
+                <span class="cal-day-action">{selectedDay === cell.date ? 'Close' : 'Slots'}</span>
+              </button>
+              <div class="cal-chips">
+                {#each sessionsByDate[cell.date] ?? [] as ses (ses.id)}
+                  <button
+                    type="button"
+                    class="cal-chip"
+                    class:chip-selected={selectedSessionId === ses.id}
+                    class:chip-canceled={ses.status === 'canceled'}
+                    class:chip-completed={ses.completed || ses.status === 'completed'}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      selectedSessionId = ses.id;
+                    }}
+                  >
+                    <span>{ses.start_time || 'All day'} {ses.workout_title}</span>
+                    {#if scopeStore.isTrainer && scopeStore.scope.kind !== 'client' && clientNames[ses.client_id]}
+                      <small>{clientNames[ses.client_id]}</small>
+                    {/if}
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          </div>
+        {/each}
+      </div>
+
+      <!-- Expandable Day Available Slots Drawer -->
+      {#if selectedDay}
+        <div class="slots-drawer stack" aria-label="Available time slots for {selectedDay}">
+          <div class="row" style="justify-content:space-between;">
+            <div class="row">
+              <strong>Available Slots — {selectedDay}</strong>
+              <span class="pill">{slotDuration} min</span>
+              {#if slotsData?.client_name}
+                <span class="pill">{slotsData.client_name}</span>
+              {/if}
+            </div>
+            <button type="button" class="mwap-btn" onclick={() => (selectedDay = '')}>Close Slots</button>
+          </div>
+
+          {#if slotsError}
+            <div class="banner-err" role="alert">{slotsError}</div>
+          {:else if scopeStore.isTrainer && !effectiveSlotClientId}
+            <p class="muted" style="margin:0;">Select a client to view available time slots.</p>
+          {:else if loadingSlots && !slotsData}
+            <p class="muted" style="margin:0;">Calculating available slots…</p>
+          {:else if slotsData}
+            {#if slotsData.booked.length > 0}
+              <div class="row">
+                <span class="muted">Booked:</span>
+                {#each slotsData.booked as b (b.start_time + '-' + (b.session_id || b.title))}
+                  <span class="pill pill-booked">
+                    {b.start_time}–{b.end_time}{b.title ? ` (${b.title})` : ''}
+                  </span>
+                {/each}
+              </div>
+            {/if}
+
+            {#if slotsData.available_slots.length === 0}
+              <p class="muted" style="margin:0;">No {slotDuration}-minute openings left on {selectedDay}.</p>
+            {:else}
+              <div class="slots-grid">
+                {#each slotsData.available_slots as slot (slot.start_time)}
+                  <button
+                    type="button"
+                    class="mwap-btn slot-btn"
+                    onclick={() => pickAvailableSlot(slot)}
+                  >
+                    {slot.label}
+                  </button>
+                {/each}
+              </div>
+            {/if}
+          {/if}
+        </div>
+      {/if}
+    </section>
   {/if}
 
   <!-- Trainer In-Person Training Mode Runner (Mobile/Tablet-Friendly) -->
@@ -1112,8 +1365,12 @@
             <input type="time" class="mwap-input" bind:value={formStartTime} required />
           </label>
           <label class="field">
-            <span>Duration (min)</span>
-            <input type="number" min="10" max="240" class="mwap-input" bind:value={formDuration} />
+            <span>Duration</span>
+            <select class="mwap-input" bind:value={formDuration}>
+              {#each DURATION_OPTIONS as mins (mins)}
+                <option value={mins}>{mins} min</option>
+              {/each}
+            </select>
           </label>
         </div>
 
@@ -1387,60 +1644,6 @@
           <button type="button" class="mwap-btn" onclick={() => (showSelfForm = false)}>Cancel</button>
         </div>
       </form>
-    </section>
-  {/if}
-
-  <!-- Calendar View -->
-  {#if viewMode === 'calendar'}
-    <section class="mwap-card stack">
-      <div class="row" style="justify-content:space-between;">
-        <h2 style="margin:0;">{monthLabel}</h2>
-        <div class="row">
-          <button type="button" class="mwap-btn" onclick={prevMonth}>Prev</button>
-          <button
-            type="button"
-            class="mwap-btn"
-            onclick={() => {
-              const t = new Date();
-              calYear = t.getFullYear();
-              calMonth = t.getMonth();
-            }}
-          >
-            Today
-          </button>
-          <button type="button" class="mwap-btn" onclick={nextMonth}>Next</button>
-        </div>
-      </div>
-
-      <div class="cal-grid" role="grid" aria-label="Monthly workout calendar">
-        {#each ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as dow (dow)}
-          <div class="cal-dow">{dow}</div>
-        {/each}
-        {#each calendarDays as cell, i (cell.date || 'empty-' + i)}
-          <div class="cal-cell" class:cal-empty={!cell.inMonth} class:cal-today={cell.date === todayISO()}>
-            {#if cell.inMonth}
-              <div class="cal-day-num">{cell.dayNum}</div>
-              <div class="cal-chips">
-                {#each sessionsByDate[cell.date] ?? [] as ses (ses.id)}
-                  <button
-                    type="button"
-                    class="cal-chip"
-                    class:chip-selected={selectedSessionId === ses.id}
-                    class:chip-canceled={ses.status === 'canceled'}
-                    class:chip-completed={ses.completed || ses.status === 'completed'}
-                    onclick={() => (selectedSessionId = ses.id)}
-                  >
-                    <span>{ses.start_time || 'All day'} {ses.workout_title}</span>
-                    {#if scopeStore.isTrainer && scopeStore.scope.kind !== 'client' && clientNames[ses.client_id]}
-                      <small>{clientNames[ses.client_id]}</small>
-                    {/if}
-                  </button>
-                {/each}
-              </div>
-            {/if}
-          </div>
-        {/each}
-      </div>
     </section>
   {/if}
 
@@ -2025,6 +2228,69 @@
   }
   .cal-today {
     border-color: var(--accent);
+  }
+  .cal-selected-day {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent);
+  }
+  .cal-toolbar {
+    flex-wrap: wrap;
+    gap: 0.6rem;
+  }
+  .duration-picker {
+    gap: 0.4rem;
+    font-size: 0.85rem;
+  }
+  .compact-select {
+    width: auto;
+    min-width: 108px;
+    padding: 0.3rem 0.6rem;
+  }
+  .cal-day-btn {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 0.1rem 0.2rem;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text);
+    cursor: pointer;
+    text-align: left;
+  }
+  .cal-day-btn:hover {
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  .cal-day-action {
+    font-size: 0.68rem;
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .slots-drawer {
+    padding: 0.85rem 1rem;
+    border-radius: var(--r-md);
+    border: 1px solid var(--accent);
+    background: var(--surface-2);
+    gap: 0.65rem;
+  }
+  .slots-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
+    gap: 0.45rem;
+  }
+  .slot-btn {
+    justify-content: center;
+    font-size: 0.84rem;
+    background: var(--surface);
+  }
+  .slot-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .pill-booked {
+    border-color: var(--danger);
+    color: var(--danger);
   }
   .cal-day-num {
     font-size: 0.78rem;

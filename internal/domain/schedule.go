@@ -36,6 +36,9 @@ func (s *Service) registerScheduleRoutes(mux *http.ServeMux) {
 	// GET /api/fitness/schedule/prior-history?client_id=...&workout_id=...
 	mux.Handle("GET /api/fitness/schedule/prior-history", reqAuth(http.HandlerFunc(s.handleSchedulePriorHistory)))
 
+	// GET /api/fitness/schedule/available-slots?date=YYYY-MM-DD&duration_minutes=60&client_id=...
+	mux.Handle("GET /api/fitness/schedule/available-slots", reqAuth(http.HandlerFunc(s.handleAvailableSlots)))
+
 	// GET /api/fitness/schedule/active — Detects if client has an active scheduled workout window (±45 min).
 	mux.Handle("GET /api/fitness/schedule/active", reqAuth(http.HandlerFunc(s.handleActiveWorkout)))
 
