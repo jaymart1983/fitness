@@ -2,6 +2,7 @@
   import { page } from '$app/stores';
   import { apiFetch } from '$lib/mwap/api.js';
   import { scopeStore } from '$lib/fitness/scope.svelte.js';
+  import MediaAttachmentInput from '$lib/components/MediaAttachmentInput.svelte';
 
   interface SessionWorkoutItem {
     workout_id: string;
@@ -391,7 +392,7 @@
       return;
     }
     if (!formFocusText.trim() && !formFocusVideoId.trim() && !formFocusAudioId.trim()) {
-      errorBanner = 'A Focus Brief (text paragraph, video asset ID, or audio asset ID) is required.';
+      errorBanner = 'A Focus Brief (text paragraph, focus video, or focus audio) is required.';
       return;
     }
     savingSession = true;
@@ -1128,14 +1129,16 @@
             ></textarea>
           </label>
           <div class="grid-2">
-            <label class="field">
-              <span>Focus Video Asset ID (optional)</span>
-              <input class="mwap-input" placeholder="media asset ID" bind:value={formFocusVideoId} />
-            </label>
-            <label class="field">
-              <span>Focus Audio Asset ID (optional)</span>
-              <input class="mwap-input" placeholder="media asset ID" bind:value={formFocusAudioId} />
-            </label>
+            <MediaAttachmentInput
+              kind="video"
+              label="Focus Video (optional)"
+              bind:value={formFocusVideoId}
+            />
+            <MediaAttachmentInput
+              kind="audio"
+              label="Focus Audio (optional)"
+              bind:value={formFocusAudioId}
+            />
           </div>
         </fieldset>
 
@@ -1576,10 +1579,27 @@
                 <p style="margin:0;">{ses.focus_text}</p>
               {/if}
               {#if ses.focus_video_asset_id}
-                <div class="muted">Video Brief Asset: <code>{ses.focus_video_asset_id}</code></div>
+                <div class="stack" style="gap:0.25rem;">
+                  <span class="muted">Focus Video</span>
+                  <video
+                    controls
+                    playsinline
+                    src="/api/media/{encodeURIComponent(ses.focus_video_asset_id)}"
+                    style="width:100%;max-width:440px;max-height:240px;border-radius:var(--r-md);background:#0d1117;"
+                  >
+                    <track kind="captions" />
+                  </video>
+                </div>
               {/if}
               {#if ses.focus_audio_asset_id}
-                <div class="muted">Audio Brief Asset: <code>{ses.focus_audio_asset_id}</code></div>
+                <div class="stack" style="gap:0.25rem;">
+                  <span class="muted">Focus Audio</span>
+                  <audio
+                    controls
+                    src="/api/media/{encodeURIComponent(ses.focus_audio_asset_id)}"
+                    style="width:100%;max-width:440px;height:38px;"
+                  ></audio>
+                </div>
               {/if}
             </div>
           {/if}

@@ -576,7 +576,7 @@ func (s *Service) handleSchedulePriorHistory(w http.ResponseWriter, r *http.Requ
 	s.mu.RLock()
 	wkt := s.workouts[workoutID]
 	history := s.collectWorkoutHistoryLocked(clientID, workoutID)
-	suggested, defaults := s.computeWorkoutTargetsLocked(wkt, history)
+	suggested, defaults := s.computeWorkoutTargetsForClientLocked(clientID, wkt, history)
 	workoutTitle := ""
 	if wkt != nil {
 		workoutTitle = wkt.Title
@@ -1952,7 +1952,7 @@ func (s *Service) hydrateSessionWorkoutsLocked(clientID string, items []SessionW
 		}
 		if item.TargetSets == 0 && item.TargetReps == 0 && item.TargetWeight == 0 && item.WorkoutID != "" {
 			hist := s.collectWorkoutHistoryLocked(clientID, item.WorkoutID)
-			suggested, _ := s.computeWorkoutTargetsLocked(wkt, hist)
+			suggested, _ := s.computeWorkoutTargetsForClientLocked(clientID, wkt, hist)
 			item.TargetSets = suggested.TargetSets
 			item.TargetReps = suggested.TargetReps
 			item.TargetWeight = suggested.TargetWeight
@@ -1983,6 +1983,68 @@ func (s *Service) collectWorkoutHistoryLocked(clientID, workoutID string) []Sess
 		return b.RecordedAt.Compare(a.RecordedAt)
 	})
 	return history
+}
+
+func (s *Service) computeWorkoutTargetsForClientLocked(clientID string, wkt *Workout, history []SessionWorkoutLog) (suggested SessionWorkoutItem, defaults SessionWorkoutItem) {
+	suggested, defaults = s.computeWorkoutTargetsLocked(wkt, history)
+	if suggested.UsedPriorNumbers || clientID == "" {
+		return suggested, defaults
+	}
+	workoutID := defaults.WorkoutID
+	if workoutID == "" {
+		return suggested, defaults
+	}
+	if prior, ok := s.latestPriorSessionWorkoutLocked(clientID, workoutID); ok {
+		unit := prior.Unit
+		if unit == "" {
+			unit = defaults.Unit
+		}
+		sets := prior.TargetSets
+		if sets <= 0 {
+			sets = defaults.TargetSets
+		}
+		reps := prior.TargetReps
+		if reps <= 0 {
+			reps = defaults.TargetReps
+		}
+		return SessionWorkoutItem{
+			WorkoutID:        workoutID,
+			WorkoutTitle:     firstNonEmpty(prior.WorkoutTitle, defaults.WorkoutTitle),
+			TargetSets:       sets,
+			TargetReps:       reps,
+			TargetWeight:     prior.TargetWeight,
+			Unit:             unit,
+			UsedPriorNumbers: true,
+		}, defaults
+	}
+	return suggested, defaults
+}
+
+func (s *Service) latestPriorSessionWorkoutLocked(clientID, workoutID string) (SessionWorkoutItem, bool) {
+	candidates := make([]*ScheduledSession, 0)
+	for _, ses := range s.sessions {
+		if ses.ClientID != clientID || ses.Status == "canceled" {
+			continue
+		}
+		candidates = append(candidates, ses)
+	}
+	slices.SortFunc(candidates, func(a, b *ScheduledSession) int {
+		if c := strings.Compare(b.ScheduledDate, a.ScheduledDate); c != 0 {
+			return c
+		}
+		if c := strings.Compare(b.StartTime, a.StartTime); c != 0 {
+			return c
+		}
+		return b.UpdatedAt.Compare(a.UpdatedAt)
+	})
+	for _, ses := range candidates {
+		for _, item := range append(append([]SessionWorkoutItem(nil), ses.PrimaryWorkouts...), ses.OptionalWorkouts...) {
+			if item.WorkoutID == workoutID && !item.Skipped && (item.TargetSets > 0 || item.TargetReps > 0 || item.TargetWeight > 0) {
+				return item, true
+			}
+		}
+	}
+	return SessionWorkoutItem{}, false
 }
 
 func (s *Service) computeWorkoutTargetsLocked(wkt *Workout, history []SessionWorkoutLog) (suggested SessionWorkoutItem, defaults SessionWorkoutItem) {

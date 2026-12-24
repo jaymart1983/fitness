@@ -2,10 +2,9 @@
   import '../app.css';
   import type { Snippet } from 'svelte';
   import { page } from '$app/stores';
-  import { apiFetch, buildSsoLaunchHref } from '$lib/mwap/api.js';
+  import { apiFetch } from '$lib/mwap/api.js';
   import { createStreamHub } from '$lib/mwap/stream.js';
   import { themeStore } from '$lib/mwap/theme.svelte.js';
-  import AppSwitcher from '$lib/mwap/components/AppSwitcher.svelte';
   import SignInCard from '$lib/mwap/components/SignInCard.svelte';
   import VideoCallOverlay from '$lib/mwap/components/VideoCallOverlay.svelte';
   import { scopeStore } from '$lib/fitness/scope.svelte.js';
@@ -249,9 +248,6 @@
 
         <div class="topbar-right">
           <div class="global-actions">
-            {#if scopeStore.isAdmin && scopeStore.ssoEnabled && scopeStore.ssoApps.length > 0}
-              <AppSwitcher apps={scopeStore.ssoApps} currentSlug="fitness" label="Apps" align="right" />
-            {/if}
             {#if !scopeStore.isTrainer && !scopeStore.isSupport}
               <button type="button" class="mwap-btn mwap-btn-primary" onclick={triggerVideoCall}>
                 Call Trainer
@@ -318,21 +314,6 @@
                   >
                     {scopeStore.isTrainer ? 'Preview Client UI' : 'Exit Client Preview'}
                   </button>
-                {/if}
-                {#if scopeStore.isAdmin && scopeStore.ssoEnabled && scopeStore.ssoApps.length > 0}
-                  <div class="profile-apps-divider stack" role="group" aria-label="Switch app">
-                    <span class="section-title">Switch App</span>
-                    {#each scopeStore.ssoApps.filter((a) => a.slug.toLowerCase() !== 'fitness') as app (app.slug)}
-                      <a
-                        href={buildSsoLaunchHref(app.slug)}
-                        class="mwap-btn compact-btn"
-                        role="menuitem"
-                        onclick={closeMenus}
-                      >
-                        {app.name || app.slug}
-                      </a>
-                    {/each}
-                  </div>
                 {/if}
               </div>
             {/if}
@@ -656,11 +637,6 @@
     z-index: 40;
     gap: 0.5rem;
     padding: 0.8rem;
-  }
-  .profile-apps-divider {
-    padding-top: 0.5rem;
-    border-top: 1px solid var(--border-subtle);
-    gap: 0.35rem;
   }
   .avatar-link {
     position: relative;
