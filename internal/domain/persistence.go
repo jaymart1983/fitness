@@ -16,6 +16,7 @@ import (
 )
 
 // fitnessRoleFromAuthRole maps an auth.users role + email into a canonical Fitness RBAC role.
+// Canonical auth.users.role stays in {'admin', 'member'}; non-admin auth users default to 'client'.
 func fitnessRoleFromAuthRole(authRole, email string) string {
 	if isBootstrapAdminEmail(email) {
 		return RoleAdmin
@@ -25,6 +26,15 @@ func fitnessRoleFromAuthRole(authRole, email string) string {
 		return r
 	}
 	return RoleClient
+}
+
+// authRoleFromFitnessRole maps a granular Fitness RBAC role into the canonical platform
+// auth.users.role contract: 'admin' -> 'admin'; any non-admin ('trainer', 'client', 'support') -> 'member'.
+func authRoleFromFitnessRole(fitnessRole string) string {
+	if normalizeProfileRole(fitnessRole) == RoleAdmin {
+		return RoleAdmin
+	}
+	return "member"
 }
 
 // newEntityUUID returns a canonical RFC-4122 v4 UUID when Postgres persistence is enabled,
@@ -265,12 +275,13 @@ func (s *Service) persistMiddleware(next http.Handler) http.Handler {
 }
 
 // syncAuthUserRoleToDB persists role and display_name changes from Fitness Admin (or invite rekey)
-// back to auth.users so role changes survive restarts and future Google OAuth logins.
+// back to auth.users while strictly honoring the auth.users.role contract ('admin' | 'member').
+// Granular Fitness RBAC roles ('admin', 'trainer', 'client', 'support') persist in fitness.profiles.role.
 func (s *Service) syncAuthUserRoleToDB(ctx context.Context, userID, email, role, displayName string) error {
 	if s.deps.DB == nil {
 		return nil
 	}
-	role = normalizeProfileRole(role)
+	authRole := authRoleFromFitnessRole(role)
 	userID = strings.TrimSpace(userID)
 	email = strings.ToLower(strings.TrimSpace(email))
 	displayName = strings.TrimSpace(displayName)
@@ -284,7 +295,7 @@ func (s *Service) syncAuthUserRoleToDB(ctx context.Context, userID, email, role,
 		    display_name = CASE WHEN $2 <> '' THEN $2 ELSE display_name END,
 		    updated_at = now()
 		WHERE id::text = $3 OR ($4 <> '' AND lower(email) = $4)
-	`, role, displayName, userID, email)
+	`, authRole, displayName, userID, email)
 	return err
 }
 
@@ -387,7 +398,7 @@ func (s *Service) syncAuthUsersFromDB(ctx context.Context) error {
 				}
 				changed = true
 				rekeyed = true
-				if strings.ToLower(strings.TrimSpace(au.Role)) != existing.Role {
+				if strings.ToLower(strings.TrimSpace(au.Role)) != authRoleFromFitnessRole(existing.Role) {
 					roleSyncOps = append(roleSyncOps, authRoleSyncOp{
 						UserID:      existing.UserID,
 						Email:       existing.Email,
@@ -428,7 +439,7 @@ func (s *Service) syncAuthUsersFromDB(ctx context.Context) error {
 		s.profiles[au.ID] = p
 		changed = true
 
-		if strings.ToLower(strings.TrimSpace(au.Role)) != role {
+		if strings.ToLower(strings.TrimSpace(au.Role)) != authRoleFromFitnessRole(role) {
 			roleSyncOps = append(roleSyncOps, authRoleSyncOp{
 				UserID:      p.UserID,
 				Email:       p.Email,

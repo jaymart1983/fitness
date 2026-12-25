@@ -54,6 +54,39 @@ func TestPersistenceUUIDHelpers(t *testing.T) {
 	if got := fitnessRoleFromAuthRole("support", "help@example.org"); got != RoleSupport {
 		t.Fatalf("expected support role to be preserved, got %q", got)
 	}
+
+	// Canonical auth.users role mapping: admin -> admin; trainer/client/support -> member.
+	if got := authRoleFromFitnessRole(RoleAdmin); got != "admin" {
+		t.Fatalf("expected admin -> admin, got %q", got)
+	}
+	for _, nonAdmin := range []string{RoleTrainer, RoleClient, RoleSupport, ""} {
+		if got := authRoleFromFitnessRole(nonAdmin); got != "member" {
+			t.Fatalf("expected %q -> member for auth.users, got %q", nonAdmin, got)
+		}
+	}
+}
+
+func TestMigration0014AuthUsersRoleContract(t *testing.T) {
+	path := filepath.Join("..", "..", "db", "migrations", "0014_auth_users_role_admin_member_contract.sql")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read 0014 migration: %v", err)
+	}
+	sql := string(raw)
+	for _, want := range []string{
+		"UPDATE auth.users",
+		"WHERE role NOT IN ('admin', 'member')",
+		"DROP CONSTRAINT IF EXISTS users_role_check",
+		"CHECK (role IN ('admin', 'member'))",
+	} {
+		if !strings.Contains(sql, want) {
+			t.Fatalf("0014 migration missing expected clause %q", want)
+		}
+	}
+	lower := strings.ToLower(sql)
+	if strings.Contains(lower, "grant ") {
+		t.Fatalf("0014 migration must never grant auth schema privileges")
+	}
 }
 
 func TestMigration0013SchemaAndPrivilegeHygiene(t *testing.T) {
@@ -153,7 +186,7 @@ func TestPostgresRestartPersistence(t *testing.T) {
 		id, email, name, role string
 	}{
 		{adminID, "admin@fitness-test.example", "Admin Owner", "admin"},
-		{coachID, "coach@fitness-test.example", "Coach Riley", "client"},
+		{coachID, "coach@fitness-test.example", "Coach Riley", "member"},
 		{clientID, "athlete@fitness-test.example", "Athlete Casey", "member"},
 	} {
 		if _, err := pool.Exec(ctx, `
@@ -172,7 +205,7 @@ func TestPostgresRestartPersistence(t *testing.T) {
 				"APP_PUBLIC_ORIGIN": "http://127.0.0.1:8080",
 				"APP_SESSION_KEY":   strings.Repeat("k", 32),
 				"AUTH_DEV_LOGIN":    "1",
-				"AUTH_DEFAULT_ROLE": RoleClient,
+				"AUTH_DEFAULT_ROLE": "member",
 			}
 			v, ok := m[k]
 			return v, ok
@@ -253,26 +286,76 @@ func TestPostgresRestartPersistence(t *testing.T) {
 	coachCookie1 := makeCookie(t, cfg1, store1, coachID)
 	clientCookie1 := makeCookie(t, cfg1, store1, clientID)
 
-	// 2. Admin promotes coach -> trainer and assigns athlete -> coach.
+	// 2. Admin promotes coach -> trainer (fitness.profiles='trainer', auth.users='member'),
+	// promotes coach -> admin (both='admin'), then demotes back to trainer (fitness.profiles='trainer', auth.users='member'),
+	// and assigns athlete -> coach.
 	doJSON(t, mux1, adminCookie1, http.MethodPatch, "/api/fitness/admin/accounts/"+coachID, map[string]any{
-		"role":         RoleTrainer,
+		"role":         RoleAdmin,
 		"display_name": "Coach Riley Pro",
 	}, http.StatusOK)
+
+	var dbCoachRole, dbCoachName string
+	if err := pool.QueryRow(ctx, `SELECT role, display_name FROM auth.users WHERE id = $1::uuid`, coachID).Scan(&dbCoachRole, &dbCoachName); err != nil {
+		t.Fatalf("query auth.users coach admin role: %v", err)
+	}
+	if dbCoachRole != RoleAdmin || dbCoachName != "Coach Riley Pro" {
+		t.Fatalf("expected auth.users synced to admin / Coach Riley Pro, got role=%q name=%q", dbCoachRole, dbCoachName)
+	}
+
+	doJSON(t, mux1, adminCookie1, http.MethodPatch, "/api/fitness/admin/accounts/"+coachID, map[string]any{
+		"role": RoleTrainer,
+	}, http.StatusOK)
+
+	if err := pool.QueryRow(ctx, `SELECT role FROM auth.users WHERE id = $1::uuid`, coachID).Scan(&dbCoachRole); err != nil {
+		t.Fatalf("query auth.users coach trainer->member role: %v", err)
+	}
+	if dbCoachRole != "member" {
+		t.Fatalf("expected non-admin trainer to keep auth.users.role='member', got %q", dbCoachRole)
+	}
+	var dbFitnessCoachRole string
+	if err := pool.QueryRow(ctx, `SELECT role FROM fitness.profiles WHERE user_id = $1`, coachID).Scan(&dbFitnessCoachRole); err != nil {
+		t.Fatalf("query fitness.profiles coach role: %v", err)
+	}
+	if dbFitnessCoachRole != RoleTrainer {
+		t.Fatalf("expected fitness.profiles.role='trainer', got %q", dbFitnessCoachRole)
+	}
 
 	doJSON(t, mux1, adminCookie1, http.MethodPatch, "/api/fitness/admin/accounts/"+clientID, map[string]any{
 		"trainer_id": coachID,
 	}, http.StatusOK)
 
-	// Verify auth.users.role & display_name were immediately synced in Postgres!
-	var dbCoachRole, dbCoachName string
-	if err := pool.QueryRow(ctx, `SELECT role, display_name FROM auth.users WHERE id = $1::uuid`, coachID).Scan(&dbCoachRole, &dbCoachName); err != nil {
-		t.Fatalf("query auth.users coach role: %v", err)
+	// 2b. Brand-new user signs in via real auth.PostgresStore.UpsertUser (role='member' per users_role_check)
+	// and hits GET /api/fitness/summary -> verifies auth.users INSERT (role='member') + fitness.profiles INSERT (role='client') both succeed!
+	brandNewAuthUser, err := store1.UpsertUser(ctx, &auth.User{
+		GoogleSub:   "sub-brand-new-" + newUUIDv4(),
+		Email:       "brandnew@fitness-test.example",
+		DisplayName: "Brand New Client",
+		Role:        cfg1.EffectiveDefaultUserRole(), // "member"
+		Active:      true,
+	})
+	if err != nil {
+		t.Fatalf("brand-new user auth.PostgresStore.UpsertUser failed: %v", err)
 	}
-	if dbCoachRole != RoleTrainer || dbCoachName != "Coach Riley Pro" {
-		t.Fatalf("expected auth.users synced to trainer / Coach Riley Pro, got role=%q name=%q", dbCoachRole, dbCoachName)
+	if brandNewAuthUser.Role != "member" {
+		t.Fatalf("expected brand-new auth.users role='member', got %q", brandNewAuthUser.Role)
+	}
+	brandNewCookie := makeCookie(t, cfg1, store1, brandNewAuthUser.ID)
+	brandNewSummary := doJSON(t, mux1, brandNewCookie, http.MethodGet, "/api/fitness/summary", nil, http.StatusOK)
+	if brandNewSummary["profile"].(map[string]any)["role"] != RoleClient {
+		t.Fatalf("expected brand-new user fitness.profiles role='client', got %+v", brandNewSummary["profile"])
+	}
+	var brandNewFitnessRole, brandNewAuthRole string
+	if err := pool.QueryRow(ctx, `SELECT role FROM fitness.profiles WHERE user_id = $1`, brandNewAuthUser.ID).Scan(&brandNewFitnessRole); err != nil {
+		t.Fatalf("query brand-new user in fitness.profiles: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT role FROM auth.users WHERE id = $1::uuid`, brandNewAuthUser.ID).Scan(&brandNewAuthRole); err != nil {
+		t.Fatalf("query brand-new user in auth.users: %v", err)
+	}
+	if brandNewAuthRole != "member" || brandNewFitnessRole != RoleClient {
+		t.Fatalf("expected brand-new user auth.users='member' & fitness.profiles='client', got auth=%q fitness=%q", brandNewAuthRole, brandNewFitnessRole)
 	}
 
-	// 3. Admin pre-provisions a future trainer, then that user signs in via auth.users -> auto-rekey!
+	// 3. Admin pre-provisions a future trainer, then that user signs in via auth.users (role='member') -> auto-rekey!
 	doJSON(t, mux1, adminCookie1, http.MethodPost, "/api/fitness/admin/accounts", map[string]any{
 		"display_name": "Pending Coach",
 		"email":        "pending-coach@fitness-test.example",
@@ -281,18 +364,21 @@ func TestPostgresRestartPersistence(t *testing.T) {
 	newCoachID := newUUIDv4()
 	if _, err := pool.Exec(ctx, `
 		INSERT INTO auth.users (id, google_sub, email, display_name, role, active)
-		VALUES ($1::uuid, $2, $3, $4, 'client', TRUE)
+		VALUES ($1::uuid, $2, $3, $4, 'member', TRUE)
 	`, newCoachID, "sub-"+newCoachID, "pending-coach@fitness-test.example", "Pending Coach"); err != nil {
 		t.Fatalf("insert newly signed-in user: %v", err)
 	}
-	// Hit /api/fitness/admin/overview -> triggers syncAuthUsersFromDB and rekeys + syncs trainer role to auth.users!
+	// Hit /api/fitness/admin/overview -> triggers syncAuthUsersFromDB and rekeys pre-provisioned trainer!
 	doJSON(t, mux1, adminCookie1, http.MethodGet, "/api/fitness/admin/overview", nil, http.StatusOK)
-	var dbNewCoachRole string
-	if err := pool.QueryRow(ctx, `SELECT role FROM auth.users WHERE id = $1::uuid`, newCoachID).Scan(&dbNewCoachRole); err != nil {
+	var dbNewCoachAuthRole, dbNewCoachFitnessRole string
+	if err := pool.QueryRow(ctx, `SELECT role FROM auth.users WHERE id = $1::uuid`, newCoachID).Scan(&dbNewCoachAuthRole); err != nil {
 		t.Fatalf("query rekeyed user role in auth.users: %v", err)
 	}
-	if dbNewCoachRole != RoleTrainer {
-		t.Fatalf("expected rekeyed pre-provisioned trainer role synced to auth.users, got %q", dbNewCoachRole)
+	if err := pool.QueryRow(ctx, `SELECT role FROM fitness.profiles WHERE user_id = $1`, newCoachID).Scan(&dbNewCoachFitnessRole); err != nil {
+		t.Fatalf("query rekeyed user role in fitness.profiles: %v", err)
+	}
+	if dbNewCoachAuthRole != "member" || dbNewCoachFitnessRole != RoleTrainer {
+		t.Fatalf("expected rekeyed trainer auth.users='member' & fitness.profiles='trainer', got auth=%q fitness=%q", dbNewCoachAuthRole, dbNewCoachFitnessRole)
 	}
 
 	// 4. Trainer creates 2 private client notes and deletes 1 (tests create + delete reconciliation).
@@ -520,12 +606,27 @@ func TestPostgresRestartPersistence(t *testing.T) {
 		t.Fatalf("after restart: expected 2 trainers (promoted coach + rekeyed pending coach), got %d (%+v)", len(trainers2), trainers2)
 	}
 	clients2 := ov2["clients"].([]any)
-	if len(clients2) != 1 {
-		t.Fatalf("after restart: expected 1 client, got %d", len(clients2))
+	if len(clients2) != 2 {
+		t.Fatalf("after restart: expected 2 clients (assigned athlete + brand-new signed-in client), got %d", len(clients2))
 	}
-	c0 := clients2[0].(map[string]any)
-	if c0["trainer_id"] != coachID {
-		t.Fatalf("after restart: expected client assigned to coach %q, got %+v", coachID, c0["trainer_id"])
+	var foundAthlete, foundBrandNew bool
+	for _, rawC := range clients2 {
+		cm := rawC.(map[string]any)
+		switch cm["user_id"] {
+		case clientID:
+			foundAthlete = true
+			if cm["trainer_id"] != coachID {
+				t.Fatalf("after restart: expected athlete assigned to coach %q, got %+v", coachID, cm["trainer_id"])
+			}
+		case brandNewAuthUser.ID:
+			foundBrandNew = true
+			if cm["unlinked"] != true {
+				t.Fatalf("after restart: expected brand-new client to remain unlinked, got %+v", cm)
+			}
+		}
+	}
+	if !foundAthlete || !foundBrandNew {
+		t.Fatalf("after restart: missing expected clients (athlete=%v, brandNew=%v) in %+v", foundAthlete, foundBrandNew, clients2)
 	}
 
 	// 2. Trainer-only note survived restart & deleted note did NOT resurrect.

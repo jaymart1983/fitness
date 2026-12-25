@@ -33,10 +33,11 @@ func main() {
 		logger.Error("invalid configuration", "err", err)
 		os.Exit(1)
 	}
-	// Auth Base Role Invariant (#264): Fitness defaults new users to "client"
-	// (first user bootstraps as admin; pre-provisioned roles are preserved).
-	if os.Getenv("AUTH_DEFAULT_ROLE") == "" {
-		cfg.DefaultUserRole = domain.RoleClient
+	// Platform auth.users enforces CHECK (role IN ('admin', 'member')) across all apps.
+	// Keep auth.users.role strictly in {'admin', 'member'} (defaulting new users to "member")
+	// while fitness.profiles.role holds granular Fitness RBAC roles (defaulting non-admins to "client").
+	if cfg.DefaultUserRole != domain.RoleAdmin {
+		cfg.DefaultUserRole = "member"
 	}
 	// Enable Fitness profile fields (phone, address, about_me, timezone) by default.
 	if os.Getenv("AUTH_PROFILE_FIELDS") == "" && !cfg.ProfileFields.AnyOptional() {
