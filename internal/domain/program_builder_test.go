@@ -3,6 +3,9 @@ package domain
 import (
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -285,4 +288,19 @@ func nextWeekdayDate(from time.Time, wd time.Weekday) string {
 		d = d.AddDate(0, 0, 1)
 	}
 	return d.Format("2006-01-02")
+}
+
+func TestMigration0011ProgramIDMatchesProgramsUUID(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "db", "migrations", "0011_program_groupings_schedules_history.sql"))
+	if err != nil {
+		t.Fatalf("read migration 0011: %v", err)
+	}
+	sqlText := string(raw)
+	if strings.Contains(sqlText, "program_id TEXT") {
+		t.Fatal("migration 0011 must use program_id UUID (not TEXT) to match fitness.programs(id) UUID")
+	}
+	wantFK := "program_id UUID NOT NULL REFERENCES fitness.programs(id) ON DELETE CASCADE"
+	if got := strings.Count(sqlText, wantFK); got != 3 {
+		t.Fatalf("expected 3 UUID foreign keys to fitness.programs(id) in migration 0011, got %d", got)
+	}
 }

@@ -9,7 +9,7 @@
 
 CREATE TABLE IF NOT EXISTS fitness.program_workout_groups (
     id TEXT PRIMARY KEY,
-    program_id TEXT NOT NULL REFERENCES fitness.programs(id) ON DELETE CASCADE,
+    program_id UUID NOT NULL REFERENCES fitness.programs(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     sort_order INTEGER NOT NULL DEFAULT 0,
@@ -33,7 +33,7 @@ COMMENT ON COLUMN fitness.program_workout_groups.updated_at IS 'UTC timestamp wh
 
 CREATE TABLE IF NOT EXISTS fitness.program_recurring_schedules (
     id TEXT PRIMARY KEY,
-    program_id TEXT NOT NULL REFERENCES fitness.programs(id) ON DELETE CASCADE,
+    program_id UUID NOT NULL REFERENCES fitness.programs(id) ON DELETE CASCADE,
     group_id TEXT NOT NULL,
     group_name TEXT NOT NULL DEFAULT '',
     name TEXT NOT NULL,
@@ -77,7 +77,7 @@ COMMENT ON COLUMN fitness.program_recurring_schedules.updated_at IS 'UTC timesta
 
 CREATE TABLE IF NOT EXISTS fitness.program_history_events (
     id TEXT PRIMARY KEY,
-    program_id TEXT NOT NULL REFERENCES fitness.programs(id) ON DELETE CASCADE,
+    program_id UUID NOT NULL REFERENCES fitness.programs(id) ON DELETE CASCADE,
     client_id TEXT NOT NULL,
     actor_id TEXT NOT NULL,
     actor_name TEXT NOT NULL DEFAULT '',
