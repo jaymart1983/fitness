@@ -17,7 +17,7 @@ import (
 	"github.com/jaymart1983/homelab-ops/platform/pkg/security"
 )
 
-// LinkedGmail represents a user's OAuth-connected Gmail account (e.g. coach@example.com)
+// LinkedGmail represents a user's OAuth-connected Gmail account (e.g. user@example.com)
 // used for sending and receiving emails directly from their own Gmail address.
 type LinkedGmail struct {
 	UserID       string    `json:"user_id"`

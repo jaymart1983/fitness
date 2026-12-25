@@ -32,6 +32,20 @@ func main() {
 		logger.Error("invalid configuration", "err", err)
 		os.Exit(1)
 	}
+	// Auth Base Role Invariant (#264): Fitness defaults new users to "client"
+	// (first user bootstraps as admin; pre-provisioned roles are preserved).
+	if os.Getenv("AUTH_DEFAULT_ROLE") == "" {
+		cfg.DefaultUserRole = domain.RoleClient
+	}
+	// Enable Fitness profile fields (phone, address, about_me, timezone) by default.
+	if os.Getenv("AUTH_PROFILE_FIELDS") == "" && !cfg.ProfileFields.AnyOptional() {
+		cfg.ProfileFields = config.ProfileFields{
+			Phone:    true,
+			Address:  true,
+			AboutMe:  true,
+			Timezone: true,
+		}
+	}
 
 	var authStore auth.Store
 	var mcpStore mcp.Store
@@ -52,6 +66,12 @@ func main() {
 
 	authSvc := auth.NewService(cfg, authStore, nil)
 	mcpSrv := mcp.NewServer(cfg, mcpStore, authSvc, authStore)
+	mcpSrv.SetServerInfo(mcp.ServerInfo{
+		Name:        cfg.AppSlug,
+		Title:       cfg.AppName,
+		Version:     "0.9.1",
+		Description: "Personal training coaching workspace for workouts, programs, schedules, equipment, and omnichannel client messaging.",
+	})
 
 	mux := http.NewServeMux()
 	authMux := http.NewServeMux()
