@@ -4,6 +4,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jaymart1983/homelab-ops/platform/pkg/auth"
 	"github.com/jaymart1983/homelab-ops/platform/pkg/chat"
 	"github.com/jaymart1983/homelab-ops/platform/pkg/comms"
@@ -18,6 +19,7 @@ import (
 // Dependencies bundles the platform services wired into the Fitness domain.
 type Dependencies struct {
 	Config    *config.Config
+	DB        *pgxpool.Pool
 	Auth      *auth.Service
 	MCP       *mcp.Server
 	Media     *media.Store

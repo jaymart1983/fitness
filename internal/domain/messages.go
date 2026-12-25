@@ -579,7 +579,7 @@ func (s *Service) registerMessageRoutes(mux *http.ServeMux) {
 		}
 
 		sm := &ScheduledMessage{
-			ID:                    "smsg-" + newID()[:12],
+			ID:                    s.newEntityUUID("smsg-"),
 			TrainerID:             me.UserID,
 			TargetScope:           targetScope,
 			TargetGroupID:         strings.TrimSpace(req.TargetGroupID),
@@ -792,7 +792,7 @@ func (s *Service) registerMessageRoutes(mux *http.ServeMux) {
 			trainerID = "trainer-default"
 		}
 		fc := &FormCheck{
-			ID:           "fc-" + newID()[:12],
+			ID:           s.newEntityUUID("fc-"),
 			ClientID:     clientID,
 			TrainerID:    trainerID,
 			WorkoutID:    req.WorkoutID,
@@ -892,7 +892,7 @@ func (s *Service) registerMessageRoutes(mux *http.ServeMux) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		req.ID = "rem-" + newID()[:12]
+		req.ID = s.newEntityUUID("rem-")
 		req.TrainerID = u.ID
 		if req.Kind == "" {
 			req.Kind = "session"
@@ -1253,7 +1253,7 @@ func (s *Service) sendTrainerMessageToClient(ctx context.Context, trainer, clien
 	th.LastMessageAt = now
 
 	m := &Message{
-		ID:                 "msg-" + newID()[:12],
+		ID:                 s.newEntityUUID("msg-"),
 		ThreadID:           th.ID,
 		ClientID:           client.UserID,
 		TrainerID:          trainer.UserID,
@@ -1300,7 +1300,7 @@ func (s *Service) appendClientMessage(ctx context.Context, client *Profile, trai
 	th.LastMessageAt = now
 
 	m := &Message{
-		ID:                 "msg-" + newID()[:12],
+		ID:                 s.newEntityUUID("msg-"),
 		ThreadID:           th.ID,
 		ClientID:           client.UserID,
 		TrainerID:          trainerID,
@@ -1347,7 +1347,7 @@ func (s *Service) ensureThreadLocked(trainerID, clientID, channel, subject strin
 		}
 	}
 	th := &MessageThread{
-		ID:            "th-" + newID()[:12],
+		ID:            s.newEntityUUID("th-"),
 		TrainerID:     trainerID,
 		ClientID:      clientID,
 		Channel:       channel,

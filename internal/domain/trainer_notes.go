@@ -82,7 +82,7 @@ func (s *Service) handleCreateTrainerClientNote(w http.ResponseWriter, r *http.R
 
 	now := time.Now().UTC()
 	note := &TrainerClientNote{
-		ID:         "tnote-" + newID()[:12],
+		ID:         s.newEntityUUID("tnote-"),
 		ClientID:   clientID,
 		TrainerID:  me.UserID,
 		AuthorName: me.DisplayName,

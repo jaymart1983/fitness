@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jaymart1983/fitness/internal/domain"
 	"github.com/jaymart1983/fitness/web"
 	"github.com/jaymart1983/homelab-ops/platform/pkg/aithread"
@@ -49,8 +50,9 @@ func main() {
 
 	var authStore auth.Store
 	var mcpStore mcp.Store
+	var pool *pgxpool.Pool
 	if cfg.DatabaseURL != "" {
-		pool, err := db.Open(ctx, cfg.DatabaseURL)
+		pool, err = db.Open(ctx, cfg.DatabaseURL)
 		if err != nil {
 			logger.Error("failed to open database", "err", err)
 			os.Exit(1)
@@ -113,6 +115,7 @@ func main() {
 	// Register Fitness domain routes, AI workflows, reminder jobs, and MCP tools.
 	svc := domain.Register(mux, domain.Dependencies{
 		Config:    cfg,
+		DB:        pool,
 		Auth:      authSvc,
 		MCP:       mcpSrv,
 		Media:     mediaStore,

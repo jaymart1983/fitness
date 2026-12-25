@@ -64,7 +64,7 @@ func (s *Service) registerProgramRoutes(mux *http.ServeMux) {
 			return
 		}
 		now := time.Now().UTC()
-		req.ID = "prg-" + newID()[:12]
+		req.ID = s.newEntityUUID("prg-")
 		req.TrainerID = u.ID
 		if req.Weeks <= 0 {
 			req.Weeks = 4
@@ -392,7 +392,7 @@ func (s *Service) registerProgramRoutes(mux *http.ServeMux) {
 				trainerID = me.UserID
 			}
 			prog = &Program{
-				ID:              "prg-" + newID()[:12],
+				ID:              s.newEntityUUID("prg-"),
 				TrainerID:       trainerID,
 				ClientID:        clientID,
 				Name:            "Personal Training Program",
@@ -418,7 +418,7 @@ func (s *Service) registerProgramRoutes(mux *http.ServeMux) {
 		}
 
 		entry := &ProgramEntry{
-			ID:         "pent-" + newID()[:12],
+			ID:         s.newEntityUUID("pent-"),
 			ProgramID:  prog.ID,
 			ClientID:   clientID,
 			TrainerID:  trainerID,
@@ -585,7 +585,7 @@ func (s *Service) registerProgramRoutes(mux *http.ServeMux) {
 				}
 			}
 			prog = &Program{
-				ID:                 "prg-" + newID()[:12],
+				ID:                 s.newEntityUUID("prg-"),
 				TrainerID:          me.UserID,
 				ClientID:           clientID,
 				Name:               progName,
@@ -643,7 +643,7 @@ func (s *Service) registerProgramRoutes(mux *http.ServeMux) {
 			entryTitle = prog.Name
 		}
 		entry := &ProgramEntry{
-			ID:             "pent-" + newID()[:12],
+			ID:             s.newEntityUUID("pent-"),
 			ProgramID:      prog.ID,
 			ClientID:       clientID,
 			TrainerID:      me.UserID,
@@ -996,7 +996,7 @@ func (s *Service) applyRecurrenceScheduleLocked(prog *Program, rule *RecurrenceR
 			setsReps = fmt.Sprintf("%dx%d", prim[0].TargetSets, prim[0].TargetReps)
 		}
 		ses := &ScheduledSession{
-			ID:              "ses-" + newID()[:12],
+			ID:              s.newEntityUUID("ses-"),
 			ProgramID:       prog.ID,
 			ClientID:        prog.ClientID,
 			TrainerID:       prog.TrainerID,

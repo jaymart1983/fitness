@@ -379,7 +379,7 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 		}
 		now := time.Now().UTC()
 		grp := &ClientGroup{
-			ID:          "grp-" + newID()[:12],
+			ID:          s.newEntityUUID("grp-"),
 			TrainerID:   me.UserID,
 			Name:        name,
 			Description: strings.TrimSpace(req.Description),
