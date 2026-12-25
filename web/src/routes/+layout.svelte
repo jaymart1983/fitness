@@ -2,9 +2,11 @@
   import '../app.css';
   import type { Snippet } from 'svelte';
   import { page } from '$app/stores';
-  import { apiFetch } from '$lib/mwap/api.js';
+  import { apiFetch, type SessionUser } from '$lib/mwap/api.js';
   import { createStreamHub } from '$lib/mwap/stream.js';
   import { themeStore } from '$lib/mwap/theme.svelte.js';
+  import ProfileMenu from '$lib/mwap/components/ProfileMenu.svelte';
+  import PwaInstallBanner from '$lib/mwap/components/PwaInstallBanner.svelte';
   import SignInCard from '$lib/mwap/components/SignInCard.svelte';
   import VideoCallOverlay from '$lib/mwap/components/VideoCallOverlay.svelte';
   import { scopeStore } from '$lib/fitness/scope.svelte.js';
@@ -32,19 +34,6 @@
     allNavItems.filter((item) => !item.requiresCapability || scopeStore.hasCapability(item.requiresCapability))
   );
 
-  function roleLabel(role: string): string {
-    switch (role) {
-      case 'admin':
-        return 'Administrator';
-      case 'trainer':
-        return 'Trainer';
-      case 'support':
-        return 'Support';
-      default:
-        return 'Client';
-    }
-  }
-
   // Trainer: Invite / Pre-Add Client form
   let showAddClient = $state(false);
   let newClientName = $state('');
@@ -63,10 +52,21 @@
 
   let claimingId = $state('');
 
-  // Mobile navigation drawer, mobile scope dropdown & profile control menu state
+  // Mobile navigation drawer & mobile scope dropdown state
   let mobileNavOpen = $state(false);
   let mobileScopeOpen = $state(false);
-  let profileMenuOpen = $state(false);
+
+  const profileMenuUser = $derived.by<SessionUser>(() => {
+    if (scopeStore.authUser) return scopeStore.authUser;
+    const m = scopeStore.me;
+    return {
+      id: m?.user_id ?? '',
+      email: m?.email ?? '',
+      display_name: m?.display_name ?? 'Account',
+      avatar_url: m?.avatar_asset_id ? `/api/media/${encodeURIComponent(m.avatar_asset_id)}` : '',
+      role: m?.role === 'admin' ? 'admin' : 'member'
+    };
+  });
 
   const activeScopeLabel = $derived.by(() => {
     if (scopeStore.scope.kind === 'client' && scopeStore.selectedClient) {
@@ -81,14 +81,12 @@
   function closeMenus() {
     mobileNavOpen = false;
     mobileScopeOpen = false;
-    profileMenuOpen = false;
   }
 
   function toggleMobileNav() {
     mobileNavOpen = !mobileNavOpen;
     if (mobileNavOpen) {
       mobileScopeOpen = false;
-      profileMenuOpen = false;
     }
   }
 
@@ -96,15 +94,6 @@
     mobileScopeOpen = !mobileScopeOpen;
     if (mobileScopeOpen) {
       mobileNavOpen = false;
-      profileMenuOpen = false;
-    }
-  }
-
-  function toggleProfileMenu() {
-    profileMenuOpen = !profileMenuOpen;
-    if (profileMenuOpen) {
-      mobileNavOpen = false;
-      mobileScopeOpen = false;
     }
   }
 
@@ -113,16 +102,7 @@
     void $page.url.pathname;
     mobileNavOpen = false;
     mobileScopeOpen = false;
-    profileMenuOpen = false;
   });
-
-  function initials(name: string): string {
-    const parts = (name || 'U').trim().split(/\s+/);
-    return parts
-      .slice(0, 2)
-      .map((p) => p[0]?.toUpperCase() ?? '')
-      .join('');
-  }
 
   function isNavActive(href: string, pathname: string): boolean {
     if (href === '/') return pathname === '/';
@@ -209,6 +189,9 @@
 
   $effect(() => {
     const cleanupTheme = themeStore.init();
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      void navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
     void scopeStore.refresh();
     const hub = createStreamHub();
     const unsub = hub.subscribe((ev) => {
@@ -430,7 +413,7 @@
 {:else if !scopeStore.authenticated || !scopeStore.me}
   <SignInCard
     appName="Fitness"
-    logoSrc=""
+    logoSrc="/logo.svg"
     tagline="Sign in with your allowlisted Google account."
     nextPath={$page.url.pathname + $page.url.search}
     onDevSignedIn={() => void scopeStore.refresh()}
@@ -448,13 +431,7 @@
             aria-controls="mobile-nav-drawer"
             onclick={toggleMobileNav}
           >
-            {#if mobileScopeOpen && scopeStore.isTrainer}
-        <div id="mobile-scope-drawer" class="mobile-scope-drawer stack" aria-label="Client and group selector">
-          {@render scopeControls(true)}
-        </div>
-      {/if}
-
-      {#if mobileNavOpen}
+            {#if mobileNavOpen}
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
                 <path d="M18 6L6 18M6 6l12 12" />
               </svg>
@@ -497,7 +474,10 @@
               </svg>
             </button>
           {/if}
-          <a href="/" class="brand" class:brand-hide-mobile-trainer={scopeStore.isTrainer} onclick={closeMenus}>Fitness</a>
+          <a href="/" class="brand" class:brand-hide-mobile-trainer={scopeStore.isTrainer} onclick={closeMenus}>
+            <img src="/logo.svg" alt="" width="26" height="26" class="brand-logo" />
+            <span>Fitness</span>
+          </a>
         </div>
 
         <nav class="nav-links" aria-label="Main navigation">
@@ -525,64 +505,25 @@
             {/if}
           </div>
 
-          <div class="profile-control">
-            <button
-              type="button"
-              class="avatar-link"
-              title="Profile & Account ({scopeStore.me.display_name})"
-              aria-label="Open profile menu"
-              aria-expanded={profileMenuOpen}
-              aria-controls="topbar-profile-menu"
-              onclick={toggleProfileMenu}
-            >
-              {#if scopeStore.me.avatar_asset_id}
-                <img
-                  src="/api/media/{encodeURIComponent(scopeStore.me.avatar_asset_id)}"
-                  alt={scopeStore.me.display_name}
-                  class="avatar-img"
-                />
-              {:else}
-                <span class="avatar-initials">{initials(scopeStore.me.display_name)}</span>
-              {/if}
-              {#if scopeStore.unreadNotificationsCount > 0}
-                <span class="avatar-badge" aria-label="{scopeStore.unreadNotificationsCount} notifications">
-                  {scopeStore.unreadNotificationsCount > 99 ? '99+' : scopeStore.unreadNotificationsCount}
-                </span>
-              {/if}
-            </button>
-
-            {#if profileMenuOpen}
-              <div id="topbar-profile-menu" class="profile-menu mwap-card stack" role="menu">
-                <div class="stack" style="gap:0.15rem;">
-                  <strong>{scopeStore.me.display_name}</strong>
-                  <span class="muted small-text">{roleLabel(scopeStore.role)}</span>
-                </div>
-                {#if scopeStore.isAdmin}
-                  <a href="/admin" class="mwap-btn" role="menuitem" onclick={closeMenus}>
-                    Admin Console
-                  </a>
-                {/if}
-                <a href="/account" class="mwap-btn" role="menuitem" onclick={closeMenus}>
-                  Account &amp; Notifications
-                  {#if scopeStore.unreadNotificationsCount > 0}
-                    <span class="pill">{scopeStore.unreadNotificationsCount}</span>
-                  {/if}
-                </a>
-                {#if scopeStore.canPreviewRoles}
-                  <button
-                    type="button"
-                    class="mwap-btn"
-                    role="menuitem"
-                    onclick={() => {
-                      closeMenus();
-                      void scopeStore.switchRole();
-                    }}
-                  >
-                    {scopeStore.isTrainer ? 'Preview Client UI' : 'Exit Client Preview'}
-                  </button>
-                {/if}
-              </div>
-            {/if}
+          <div class="profile-control" role="presentation" onclick={closeMenus}>
+            <ProfileMenu
+              user={profileMenuUser}
+              profileHref="/account#profile"
+              accountHref="/account#account"
+              notificationsHref="/account#notifications"
+              unreadNotifications={scopeStore.unreadNotificationsCount}
+              extraUserItems={scopeStore.canPreviewRoles
+                ? [
+                    {
+                      label: scopeStore.isTrainer ? 'Preview Client UI' : 'Exit Client Preview',
+                      onSelect: () => {
+                        closeMenus();
+                        void scopeStore.switchRole();
+                      }
+                    }
+                  ]
+                : undefined}
+            />
           </div>
         </div>
       </div>
@@ -637,6 +578,8 @@
         </nav>
       {/if}
     </header>
+
+    <PwaInstallBanner appName="Fitness" logoSrc="/icon-192.png" />
 
     {#if scopeStore.callError}
       <p class="muted" role="alert">{scopeStore.callError}</p>
@@ -769,31 +712,6 @@
     align-items: center;
     flex-shrink: 0;
   }
-  .profile-menu {
-    position: absolute;
-    top: calc(100% + 0.5rem);
-    right: 0;
-    min-width: 220px;
-    z-index: 40;
-    gap: 0.5rem;
-    padding: 0.8rem;
-  }
-  .avatar-link {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 42px;
-    height: 42px;
-    padding: 0;
-    border-radius: 999px;
-    border: 2px solid var(--accent);
-    background: var(--surface-2);
-    color: var(--text);
-    text-decoration: none;
-    cursor: pointer;
-    flex-shrink: 0;
-  }
   .mobile-nav-drawer {
     padding-top: 0.65rem;
     border-top: 1px solid var(--border-subtle);
@@ -804,41 +722,19 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.4rem;
   }
-  .avatar-link:hover {
-    text-decoration: none;
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);
-  }
-  .avatar-img {
-    width: 100%;
-    height: 100%;
-    border-radius: 999px;
-    object-fit: cover;
-  }
-  .avatar-initials {
-    font-size: 0.9rem;
-    font-weight: 700;
-  }
-  .avatar-badge {
-    position: absolute;
-    top: -5px;
-    right: -6px;
-    min-width: 19px;
-    height: 19px;
-    padding: 0 4px;
-    border-radius: 999px;
-    background: var(--danger);
-    color: #ffffff;
-    font-size: 0.7rem;
-    font-weight: 700;
+  .brand {
     display: inline-flex;
     align-items: center;
-    justify-content: center;
-    border: 2px solid var(--surface);
-  }
-  .brand {
+    gap: 0.45rem;
     font-size: 1.15rem;
     font-weight: 700;
     color: var(--text);
+  }
+  .brand-logo {
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    flex-shrink: 0;
   }
   .nav-links {
     display: flex;

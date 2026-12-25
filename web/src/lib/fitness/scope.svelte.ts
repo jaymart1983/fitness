@@ -1,4 +1,4 @@
-import { apiFetch, type SSOApp } from '$lib/mwap/api.js';
+import { apiFetch, type MeResponse, type SessionUser, type SSOApp } from '$lib/mwap/api.js';
 import type { RtcCall } from '$lib/mwap/components/VideoCallOverlay.svelte';
 
 export interface LoginHistoryEntry {
@@ -104,6 +104,8 @@ class FitnessScopeStore {
   loaded = $state(false);
   authenticated = $state(false);
   me = $state<FitnessProfile | null>(null);
+  authUser = $state<SessionUser | null>(null);
+  meResponse = $state<MeResponse | null>(null);
   capabilities = $state<string[]>([]);
   canPreviewRoles = $state(false);
   ssoEnabled = $state(false);
@@ -188,16 +190,39 @@ class FitnessScopeStore {
     return '';
   }
 
+  updateAuthUser(u: SessionUser) {
+    this.authUser = u;
+    if (this.meResponse) {
+      this.meResponse = { ...this.meResponse, user: u };
+    }
+    if (this.me && u.display_name) {
+      this.me = { ...this.me, display_name: u.display_name };
+    }
+  }
+
   async refresh() {
     try {
-      const sum = await apiFetch<{
-        profile: FitnessProfile;
-        capabilities?: string[];
-        can_preview_roles?: boolean;
-        sso_enabled?: boolean;
-        sso_apps?: SSOApp[];
-      }>('/api/fitness/summary');
+      const [sum, authMe] = await Promise.all([
+        apiFetch<{
+          profile: FitnessProfile;
+          capabilities?: string[];
+          can_preview_roles?: boolean;
+          sso_enabled?: boolean;
+          sso_apps?: SSOApp[];
+        }>('/api/fitness/summary'),
+        apiFetch<MeResponse>('/api/me').catch(() => null)
+      ]);
       this.me = sum.profile;
+      this.meResponse = authMe;
+      this.authUser = authMe?.user ?? {
+        id: sum.profile.user_id,
+        email: sum.profile.email,
+        display_name: sum.profile.display_name,
+        avatar_url: sum.profile.avatar_asset_id
+          ? `/api/media/${encodeURIComponent(sum.profile.avatar_asset_id)}`
+          : '',
+        role: sum.profile.role === 'admin' ? 'admin' : 'member'
+      };
       this.capabilities = sum.capabilities ?? [];
       this.canPreviewRoles = Boolean(sum.can_preview_roles);
       const allowSwitcher = Boolean(sum.sso_enabled) && this.isAdmin;

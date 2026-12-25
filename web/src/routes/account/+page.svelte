@@ -1,7 +1,8 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
-  import { apiFetch } from '$lib/mwap/api.js';
+  import { apiFetch, type SessionUser } from '$lib/mwap/api.js';
   import ConnectGmailCard from '$lib/mwap/components/ConnectGmailCard.svelte';
+  import ProfileSettingsPanel from '$lib/mwap/components/ProfileSettingsPanel.svelte';
   import {
     scopeStore,
     type FitnessProfile,
@@ -27,7 +28,6 @@
 
   let logins = $state<LoginHistoryEntry[]>([]);
   let saving = $state(false);
-  let uploadingAvatar = $state(false);
   let locatingGym = $state(false);
   let saveMessage = $state('');
   let saveError = $state('');
@@ -60,32 +60,38 @@
     }
   }
 
-  async function handleAvatarUpload(e: Event) {
-    const input = e.currentTarget as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
-    uploadingAvatar = true;
-    saveError = '';
+  async function handlePlatformProfileUpdated(u: SessionUser) {
+    scopeStore.updateAuthUser(u);
+    const nextName = (u.display_name || displayName).trim();
+    const nextPhone = u.profile?.phone ?? phoneNumber;
+    const nextAddr = u.profile?.address ?? address;
+    displayName = nextName;
+    phoneNumber = nextPhone;
+    address = nextAddr;
     try {
-      const fd = new FormData();
-      fd.append('file', file);
-      const resp = await fetch('/api/media/upload', {
-        method: 'POST',
-        body: fd,
-        credentials: 'same-origin'
+      await apiFetch('/api/fitness/account', {
+        method: 'PUT',
+        body: JSON.stringify({
+          display_name: nextName,
+          email: (u.email || email).trim(),
+          address: nextAddr.trim(),
+          phone_number: nextPhone.trim(),
+          avatar_asset_id: avatarAssetId,
+          preferred_gym_name: preferredGymName.trim(),
+          preferred_gym_address: preferredGymAddress.trim(),
+          preferred_gym_lat: preferredGymLat,
+          preferred_gym_lng: preferredGymLng,
+          opt_out_email: optOutEmail,
+          opt_out_sms: optOutSms,
+          opt_out_chat: optOutChat,
+          chat_mirror_email: chatMirrorEmail,
+          chat_mirror_sms: chatMirrorSms,
+          goals: goals.trim()
+        })
       });
-      if (!resp.ok) {
-        throw new Error(`Upload failed (${resp.status})`);
-      }
-      const data = (await resp.json()) as { id?: string };
-      if (data.id) {
-        avatarAssetId = data.id;
-      }
-    } catch (err) {
-      saveError = err instanceof Error ? err.message : 'Unable to upload avatar';
-    } finally {
-      uploadingAvatar = false;
-      input.value = '';
+      await scopeStore.refresh();
+    } catch {
+      // Platform profile save succeeded; Fitness metadata sync is best-effort.
     }
   }
 
@@ -169,8 +175,16 @@
     <h1 style="margin:0;">Account &amp; Notifications</h1>
   </section>
 
-  <!-- Notifications Panel -->
-  <section class="mwap-card stack">
+  <!-- Standardized @mwap/ui Profile, Avatar Crop + 28 Preset Icons, and Account/Sessions (#profile, #account) -->
+  <ProfileSettingsPanel
+    user={scopeStore.authUser}
+    me={scopeStore.meResponse}
+    enabledFields={{ phone: true, address: true, about_me: true, timezone: true }}
+    onUpdated={handlePlatformProfileUpdated}
+  />
+
+  <!-- Notifications Panel (#notifications) -->
+  <section id="notifications" class="mwap-card stack">
     <div class="row" style="justify-content:space-between;">
       <h2 style="margin:0;">Notifications ({scopeStore.notifications.length})</h2>
       <button type="button" class="mwap-btn" onclick={() => scopeStore.refresh()}>Refresh</button>
@@ -192,30 +206,9 @@
     {/if}
   </section>
 
-  <!-- Personal Details, Avatar, Preferred Gym & Opt-Outs -->
+  <!-- Fitness Gym Preferences & Messaging Opt-Outs -->
   <form class="mwap-card stack" onsubmit={saveAccount}>
-    <h2 style="margin:0;">Personal Details &amp; Preferences</h2>
-
-    <div class="avatar-editor row">
-      {#if avatarAssetId}
-        <img
-          src="/api/media/{encodeURIComponent(avatarAssetId)}"
-          alt="Profile avatar"
-          class="avatar-preview"
-        />
-      {:else}
-        <div class="avatar-preview avatar-placeholder">
-          {(displayName || 'U').slice(0, 2).toUpperCase()}
-        </div>
-      {/if}
-      <div class="stack" style="gap:0.35rem;">
-        <label class="mwap-btn" style="width:fit-content;">
-          {uploadingAvatar ? 'Uploading…' : 'Upload Profile Photo'}
-          <input type="file" accept="image/*" hidden onchange={handleAvatarUpload} />
-        </label>
-        <span class="muted">Shown in your top-right profile avatar and messaging threads.</span>
-      </div>
-    </div>
+    <h2 style="margin:0;">Gym &amp; Messaging Preferences</h2>
 
     <div class="grid-2">
       <label class="field stack">
@@ -351,26 +344,6 @@
     gap: 0.3rem;
     font-size: 0.9rem;
     font-weight: 500;
-  }
-  .avatar-editor {
-    align-items: center;
-    gap: 1rem;
-  }
-  .avatar-preview {
-    width: 68px;
-    height: 68px;
-    border-radius: 999px;
-    object-fit: cover;
-    border: 2px solid var(--accent);
-    flex-shrink: 0;
-  }
-  .avatar-placeholder {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: var(--surface-2);
-    font-size: 1.25rem;
-    font-weight: 700;
   }
   .sub-panel {
     padding: 0.85rem;

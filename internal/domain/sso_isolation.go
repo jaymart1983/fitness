@@ -38,12 +38,15 @@ func (s *Service) householdSSOAppsFor(u *auth.User, prof *Profile) (bool, []conf
 	return true, out
 }
 
-// MountProtectedAuthRoutes mounts platform auth routes (/auth/*, /api/me, and optional
-// /.well-known/jwks.json) on mux behind Fitness's household App Switcher isolation guard.
+// MountProtectedAuthRoutes mounts platform auth routes (/auth/*, /api/me, /api/me/*,
+// /api/users/*, and optional /.well-known/jwks.json) on mux behind Fitness's household
+// App Switcher isolation guard.
 func (s *Service) MountProtectedAuthRoutes(mux *http.ServeMux, authMux http.Handler) {
 	guarded := s.WrapAuthHandler(authMux)
 	mux.Handle("/auth/", guarded)
 	mux.Handle("/api/me", guarded)
+	mux.Handle("/api/me/", guarded)
+	mux.Handle("/api/users/", guarded)
 	if s.deps.Auth != nil && s.deps.Auth.SSOSigner() != nil {
 		mux.Handle("GET /.well-known/jwks.json", authMux)
 	}
