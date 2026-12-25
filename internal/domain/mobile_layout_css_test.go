@@ -41,10 +41,19 @@ func TestMobileTopBarCSSCascadeGuard(t *testing.T) {
 	if !strings.Contains(beforeMedia, ".mobile-menu-btn {") {
 		t.Fatal("expected base .mobile-menu-btn declaration before @media (max-width: 768px)")
 	}
+	if !strings.Contains(beforeMedia, ".mobile-scope-btn {") {
+		t.Fatal("expected base .mobile-scope-btn declaration before @media (max-width: 768px)")
+	}
+	if !strings.Contains(beforeMedia, ".profile-col {") {
+		t.Fatal("expected base .profile-col declaration before @media (max-width: 768px)")
+	}
 
-	// Mobile media query MUST hide desktop nav/actions and show hamburger button cleanly.
+	// Mobile media query MUST hide desktop nav/actions and inline profile column, and show hamburger + scope dropdown cleanly.
 	for _, want := range []string{
 		".mobile-menu-btn",
+		".mobile-scope-btn",
+		".mobile-scope-drawer",
+		".profile-col",
 		"display: inline-flex;",
 		".nav-links,",
 		".global-actions",
@@ -57,7 +66,7 @@ func TestMobileTopBarCSSCascadeGuard(t *testing.T) {
 		}
 	}
 
-	// No base .nav-links { or .global-actions { rules may appear AFTER the mobile media query.
+	// No base .nav-links {, .global-actions {, or .mobile-scope-btn { rules may appear AFTER the mobile media query.
 	if strings.Contains(mediaBlock, "\n  .nav-links {") || strings.Contains(mediaBlock, "\n  .global-actions {") {
 		t.Fatal("desktop .nav-links or .global-actions declaration appears after @media (max-width: 768px), overriding mobile display: none")
 	}

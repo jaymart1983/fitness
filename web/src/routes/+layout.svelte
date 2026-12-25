@@ -63,29 +63,56 @@
 
   let claimingId = $state('');
 
-  // Mobile navigation drawer & profile control menu state
+  // Mobile navigation drawer, mobile scope dropdown & profile control menu state
   let mobileNavOpen = $state(false);
+  let mobileScopeOpen = $state(false);
   let profileMenuOpen = $state(false);
+
+  const activeScopeLabel = $derived.by(() => {
+    if (scopeStore.scope.kind === 'client' && scopeStore.selectedClient) {
+      return scopeStore.selectedClient.display_name;
+    }
+    if (scopeStore.scope.kind === 'group' && scopeStore.selectedGroup) {
+      return scopeStore.selectedGroup.name;
+    }
+    return 'All Clients';
+  });
 
   function closeMenus() {
     mobileNavOpen = false;
+    mobileScopeOpen = false;
     profileMenuOpen = false;
   }
 
   function toggleMobileNav() {
     mobileNavOpen = !mobileNavOpen;
-    if (mobileNavOpen) profileMenuOpen = false;
+    if (mobileNavOpen) {
+      mobileScopeOpen = false;
+      profileMenuOpen = false;
+    }
+  }
+
+  function toggleMobileScope() {
+    mobileScopeOpen = !mobileScopeOpen;
+    if (mobileScopeOpen) {
+      mobileNavOpen = false;
+      profileMenuOpen = false;
+    }
   }
 
   function toggleProfileMenu() {
     profileMenuOpen = !profileMenuOpen;
-    if (profileMenuOpen) mobileNavOpen = false;
+    if (profileMenuOpen) {
+      mobileNavOpen = false;
+      mobileScopeOpen = false;
+    }
   }
 
   $effect(() => {
     // Close mobile drawers whenever route changes.
     void $page.url.pathname;
     mobileNavOpen = false;
+    mobileScopeOpen = false;
     profileMenuOpen = false;
   });
 
@@ -126,6 +153,7 @@
       await scopeStore.refresh();
       if (res.client?.user_id) {
         scopeStore.selectClient(res.client.user_id);
+        mobileScopeOpen = false;
       }
     } finally {
       addingClient = false;
@@ -196,6 +224,205 @@
   });
 </script>
 
+{#snippet scopeControls(closeOnSelect: boolean)}
+  <!-- 1. Unlinked Clients (Top, above Trainer's name) -->
+  {#if scopeStore.unlinkedClients.length > 0}
+    <section class="col-section stack">
+      <div class="row" style="justify-content:space-between;">
+        <strong class="section-title">Unlinked Clients ({scopeStore.unlinkedClients.length})</strong>
+        <span class="pill warn-pill">Needs Trainer</span>
+      </div>
+      {#each scopeStore.unlinkedClients as ucli (ucli.user_id)}
+        <div class="unlinked-card">
+          <div class="row" style="justify-content:space-between;align-items:center;">
+            <div class="stack" style="gap:0.1rem;">
+              <strong>{ucli.display_name}</strong>
+              {#if ucli.email}
+                <span class="muted small-text">{ucli.email}</span>
+              {/if}
+            </div>
+            <button
+              type="button"
+              class="mwap-btn mwap-btn-primary compact-btn"
+              disabled={claimingId === ucli.user_id}
+              onclick={() => handleClaim(ucli.user_id)}
+            >
+              {claimingId === ucli.user_id ? 'Claiming…' : 'Claim'}
+            </button>
+          </div>
+        </div>
+      {/each}
+    </section>
+  {/if}
+
+  <!-- 2. Trainer's Own Name (Aggregate ALL scope) -->
+  <section class="col-section stack">
+    <button
+      type="button"
+      class="scope-item trainer-root"
+      class:active={scopeStore.scope.kind === 'all'}
+      onclick={() => {
+        scopeStore.selectAll();
+        if (closeOnSelect) mobileScopeOpen = false;
+      }}
+    >
+      <div class="row" style="justify-content:space-between;">
+        <strong>{scopeStore.me?.display_name ?? ''}</strong>
+        <span class="pill">All Clients</span>
+      </div>
+    </button>
+
+    <!-- 3. Assigned Clients (slightly indented below Trainer's name) -->
+    <div class="clients-indent stack">
+      <div class="row" style="justify-content:space-between;">
+        <span class="muted small-text"><strong>Clients ({scopeStore.myClients.length})</strong></span>
+        <button
+          type="button"
+          class="mwap-btn compact-btn"
+          onclick={() => (showAddClient = !showAddClient)}
+        >
+          {showAddClient ? 'Cancel' : '+ Invite'}
+        </button>
+      </div>
+
+      {#if showAddClient}
+        <form class="inline-form stack" onsubmit={inviteClient}>
+          <input class="mwap-input" placeholder="Client name" bind:value={newClientName} />
+          <input type="email" class="mwap-input" placeholder="Email" bind:value={newClientEmail} />
+          <input type="tel" class="mwap-input" placeholder="Phone" bind:value={newClientPhone} />
+          <input class="mwap-input" placeholder="Preferred gym (optional)" bind:value={newClientGym} />
+          <input class="mwap-input" placeholder="Goals (optional)" bind:value={newClientGoals} />
+          <button type="submit" class="mwap-btn mwap-btn-primary compact-btn" disabled={addingClient}>
+            {addingClient ? 'Saving…' : 'Pre-Add Client'}
+          </button>
+        </form>
+      {/if}
+
+      {#if scopeStore.myClients.length === 0}
+        <p class="muted small-text" style="margin:0;">No clients</p>
+      {:else}
+        {#each scopeStore.myClients as cli (cli.user_id)}
+          <button
+            type="button"
+            class="scope-item client-row"
+            class:active={scopeStore.scope.kind === 'client' && scopeStore.scope.id === cli.user_id}
+            onclick={() => {
+              scopeStore.selectClient(cli.user_id);
+              if (closeOnSelect) mobileScopeOpen = false;
+            }}
+          >
+            <div class="row" style="justify-content:space-between;">
+              <strong>{cli.display_name}</strong>
+              <span class="pill">{cli.status_badge || 'On Track'}</span>
+            </div>
+            <div class="row stats-mini">
+              <span>{cli.upcoming_sessions} sched</span>
+              <span>· {cli.equipment_count} equip</span>
+              {#if cli.pending_checks > 0}
+                <span class="alert-dot">· {cli.pending_checks} form</span>
+              {/if}
+            </div>
+          </button>
+        {/each}
+      {/if}
+    </div>
+  </section>
+
+  <!-- 4. Groups (Bottom of Profile Column: Manual Groups on top, Auto Gym Groups at bottom) -->
+  <section class="col-section groups-section stack">
+    <div class="row" style="justify-content:space-between;">
+      <strong class="section-title">Manual Groups</strong>
+      <button
+        type="button"
+        class="mwap-btn compact-btn"
+        onclick={() => (showNewGroup = !showNewGroup)}
+      >
+        {showNewGroup ? 'Cancel' : '+ New Group'}
+      </button>
+    </div>
+
+    {#if showNewGroup}
+      <form class="inline-form stack" onsubmit={handleCreateGroup}>
+        <input class="mwap-input" required placeholder="Group name" bind:value={newGroupName} />
+        <input class="mwap-input" placeholder="Description (optional)" bind:value={newGroupDesc} />
+        {#if scopeStore.myClients.length > 0}
+          <div class="member-checklist">
+            {#each scopeStore.myClients as cli (cli.user_id)}
+              <label class="check-row">
+                <input
+                  type="checkbox"
+                  checked={newGroupClientIds.includes(cli.user_id)}
+                  onchange={() => toggleGroupMember(cli.user_id)}
+                />
+                <span>{cli.display_name}</span>
+              </label>
+            {/each}
+          </div>
+        {/if}
+        <button type="submit" class="mwap-btn mwap-btn-primary compact-btn" disabled={creatingGroup}>
+          {creatingGroup ? 'Creating…' : 'Create Group'}
+        </button>
+      </form>
+    {/if}
+
+    {#if scopeStore.manualGroups.length === 0}
+      <p class="muted small-text" style="margin:0;">None</p>
+    {:else}
+      {#each scopeStore.manualGroups as grp (grp.id)}
+        <div class="group-row-wrap">
+          <button
+            type="button"
+            class="scope-item group-btn"
+            class:active={scopeStore.scope.kind === 'group' && scopeStore.scope.id === grp.id}
+            onclick={() => {
+              scopeStore.selectGroup(grp);
+              if (closeOnSelect) mobileScopeOpen = false;
+            }}
+          >
+            <div class="row" style="justify-content:space-between;">
+              <strong>{grp.name}</strong>
+              <span class="pill">{grp.client_ids.length}</span>
+            </div>
+          </button>
+          <button
+            type="button"
+            class="mwap-btn icon-del-btn"
+            title="Delete group"
+            aria-label="Delete group {grp.name}"
+            onclick={() => scopeStore.deleteGroup(grp.id)}
+          >
+            ×
+          </button>
+        </div>
+      {/each}
+    {/if}
+
+    <div class="gym-groups-sub stack">
+      <strong class="section-title">Gym Groups</strong>
+      {#if scopeStore.autoGymGroups.length === 0}
+        <p class="muted small-text" style="margin:0;">None</p>
+      {:else}
+        {#each scopeStore.autoGymGroups as gym (gym.id)}
+          <button
+            type="button"
+            class="scope-item"
+            class:active={scopeStore.scope.kind === 'group' && scopeStore.scope.id === gym.id}
+            onclick={() => {
+              scopeStore.selectGroup(gym);
+              if (closeOnSelect) mobileScopeOpen = false;
+            }}
+          >
+            <div class="row" style="justify-content:space-between;">
+              <strong>{gym.name}</strong>
+              <span class="pill">{gym.client_ids.length}</span>
+            </div>
+          </button>
+        {/each}
+      {/if}
+    </div>
+  </section>
+{/snippet}
+
 {#if !scopeStore.loaded}
   <div class="auth-center">
     <p class="muted">Loading Fitness…</p>
@@ -221,7 +448,13 @@
             aria-controls="mobile-nav-drawer"
             onclick={toggleMobileNav}
           >
-            {#if mobileNavOpen}
+            {#if mobileScopeOpen && scopeStore.isTrainer}
+        <div id="mobile-scope-drawer" class="mobile-scope-drawer stack" aria-label="Client and group selector">
+          {@render scopeControls(true)}
+        </div>
+      {/if}
+
+      {#if mobileNavOpen}
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true">
                 <path d="M18 6L6 18M6 6l12 12" />
               </svg>
@@ -231,7 +464,40 @@
               </svg>
             {/if}
           </button>
-          <a href="/" class="brand" onclick={closeMenus}>Fitness</a>
+          {#if scopeStore.isTrainer}
+            <button
+              type="button"
+              class="mwap-btn mobile-scope-btn"
+              class:mobile-scope-open={mobileScopeOpen}
+              aria-label="Select client or group scope ({activeScopeLabel})"
+              aria-expanded={mobileScopeOpen}
+              aria-controls="mobile-scope-drawer"
+              onclick={toggleMobileScope}
+            >
+              <span class="mobile-scope-label">{activeScopeLabel}</span>
+              {#if scopeStore.unlinkedClients.length > 0}
+                <span class="mobile-scope-badge" title="{scopeStore.unlinkedClients.length} unlinked client(s)">
+                  {scopeStore.unlinkedClients.length}
+                </span>
+              {/if}
+              <svg
+                class="mobile-scope-chevron"
+                class:rotated={mobileScopeOpen}
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M6 9l6 6 6-6" />
+              </svg>
+            </button>
+          {/if}
+          <a href="/" class="brand" class:brand-hide-mobile-trainer={scopeStore.isTrainer} onclick={closeMenus}>Fitness</a>
         </div>
 
         <nav class="nav-links" aria-label="Main navigation">
@@ -321,6 +587,12 @@
         </div>
       </div>
 
+      {#if mobileScopeOpen && scopeStore.isTrainer}
+        <div id="mobile-scope-drawer" class="mobile-scope-drawer stack" aria-label="Client and group selector">
+          {@render scopeControls(true)}
+        </div>
+      {/if}
+
       {#if mobileNavOpen}
         <nav id="mobile-nav-drawer" class="mobile-nav-drawer stack" aria-label="Mobile navigation">
           <div class="mobile-nav-links">
@@ -373,190 +645,7 @@
     <div class="workspace-grid" class:with-left-profile={scopeStore.isTrainer}>
       {#if scopeStore.isTrainer}
         <aside class="profile-col mwap-card stack" aria-label="Trainer Profile Column">
-          <!-- 1. Unlinked Clients (Top, above Trainer's name) -->
-          {#if scopeStore.unlinkedClients.length > 0}
-            <section class="col-section stack">
-              <div class="row" style="justify-content:space-between;">
-                <strong class="section-title">Unlinked Clients ({scopeStore.unlinkedClients.length})</strong>
-                <span class="pill warn-pill">Needs Trainer</span>
-              </div>
-              {#each scopeStore.unlinkedClients as ucli (ucli.user_id)}
-                <div class="unlinked-card">
-                  <div class="row" style="justify-content:space-between;align-items:center;">
-                    <div class="stack" style="gap:0.1rem;">
-                      <strong>{ucli.display_name}</strong>
-                      {#if ucli.email}
-                        <span class="muted small-text">{ucli.email}</span>
-                      {/if}
-                    </div>
-                    <button
-                      type="button"
-                      class="mwap-btn mwap-btn-primary compact-btn"
-                      disabled={claimingId === ucli.user_id}
-                      onclick={() => handleClaim(ucli.user_id)}
-                    >
-                      {claimingId === ucli.user_id ? 'Claiming…' : 'Claim'}
-                    </button>
-                  </div>
-                </div>
-              {/each}
-            </section>
-          {/if}
-
-          <!-- 2. Trainer's Own Name (Aggregate ALL scope) -->
-          <section class="col-section stack">
-            <button
-              type="button"
-              class="scope-item trainer-root"
-              class:active={scopeStore.scope.kind === 'all'}
-              onclick={() => scopeStore.selectAll()}
-            >
-              <div class="row" style="justify-content:space-between;">
-                <strong>{scopeStore.me.display_name}</strong>
-                <span class="pill">All Clients</span>
-              </div>
-            </button>
-
-            <!-- 3. Assigned Clients (slightly indented below Trainer's name) -->
-            <div class="clients-indent stack">
-              <div class="row" style="justify-content:space-between;">
-                <span class="muted small-text"><strong>Clients ({scopeStore.myClients.length})</strong></span>
-                <button
-                  type="button"
-                  class="mwap-btn compact-btn"
-                  onclick={() => (showAddClient = !showAddClient)}
-                >
-                  {showAddClient ? 'Cancel' : '+ Invite'}
-                </button>
-              </div>
-
-              {#if showAddClient}
-                <form class="inline-form stack" onsubmit={inviteClient}>
-                  <input class="mwap-input" placeholder="Client name" bind:value={newClientName} />
-                  <input type="email" class="mwap-input" placeholder="Email" bind:value={newClientEmail} />
-                  <input type="tel" class="mwap-input" placeholder="Phone" bind:value={newClientPhone} />
-                  <input class="mwap-input" placeholder="Preferred gym (optional)" bind:value={newClientGym} />
-                  <input class="mwap-input" placeholder="Goals (optional)" bind:value={newClientGoals} />
-                  <button type="submit" class="mwap-btn mwap-btn-primary compact-btn" disabled={addingClient}>
-                    {addingClient ? 'Saving…' : 'Pre-Add Client'}
-                  </button>
-                </form>
-              {/if}
-
-              {#if scopeStore.myClients.length === 0}
-                <p class="muted small-text" style="margin:0;">No clients</p>
-              {:else}
-                {#each scopeStore.myClients as cli (cli.user_id)}
-                  <button
-                    type="button"
-                    class="scope-item client-row"
-                    class:active={scopeStore.scope.kind === 'client' && scopeStore.scope.id === cli.user_id}
-                    onclick={() => scopeStore.selectClient(cli.user_id)}
-                  >
-                    <div class="row" style="justify-content:space-between;">
-                      <strong>{cli.display_name}</strong>
-                      <span class="pill">{cli.status_badge || 'On Track'}</span>
-                    </div>
-                    <div class="row stats-mini">
-                      <span>{cli.upcoming_sessions} sched</span>
-                      <span>· {cli.equipment_count} equip</span>
-                      {#if cli.pending_checks > 0}
-                        <span class="alert-dot">· {cli.pending_checks} form</span>
-                      {/if}
-                    </div>
-                  </button>
-                {/each}
-              {/if}
-            </div>
-          </section>
-
-          <!-- 4. Groups (Bottom of Profile Column: Manual Groups on top, Auto Gym Groups at bottom) -->
-          <section class="col-section groups-section stack">
-            <div class="row" style="justify-content:space-between;">
-              <strong class="section-title">Manual Groups</strong>
-              <button
-                type="button"
-                class="mwap-btn compact-btn"
-                onclick={() => (showNewGroup = !showNewGroup)}
-              >
-                {showNewGroup ? 'Cancel' : '+ New Group'}
-              </button>
-            </div>
-
-            {#if showNewGroup}
-              <form class="inline-form stack" onsubmit={handleCreateGroup}>
-                <input class="mwap-input" required placeholder="Group name" bind:value={newGroupName} />
-                <input class="mwap-input" placeholder="Description (optional)" bind:value={newGroupDesc} />
-                {#if scopeStore.myClients.length > 0}
-                  <div class="member-checklist">
-                    {#each scopeStore.myClients as cli (cli.user_id)}
-                      <label class="check-row">
-                        <input
-                          type="checkbox"
-                          checked={newGroupClientIds.includes(cli.user_id)}
-                          onchange={() => toggleGroupMember(cli.user_id)}
-                        />
-                        <span>{cli.display_name}</span>
-                      </label>
-                    {/each}
-                  </div>
-                {/if}
-                <button type="submit" class="mwap-btn mwap-btn-primary compact-btn" disabled={creatingGroup}>
-                  {creatingGroup ? 'Creating…' : 'Create Group'}
-                </button>
-              </form>
-            {/if}
-
-            {#if scopeStore.manualGroups.length === 0}
-              <p class="muted small-text" style="margin:0;">None</p>
-            {:else}
-              {#each scopeStore.manualGroups as grp (grp.id)}
-                <div class="group-row-wrap">
-                  <button
-                    type="button"
-                    class="scope-item group-btn"
-                    class:active={scopeStore.scope.kind === 'group' && scopeStore.scope.id === grp.id}
-                    onclick={() => scopeStore.selectGroup(grp)}
-                  >
-                    <div class="row" style="justify-content:space-between;">
-                      <strong>{grp.name}</strong>
-                      <span class="pill">{grp.client_ids.length}</span>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    class="mwap-btn icon-del-btn"
-                    title="Delete group"
-                    aria-label="Delete group {grp.name}"
-                    onclick={() => scopeStore.deleteGroup(grp.id)}
-                  >
-                    ×
-                  </button>
-                </div>
-              {/each}
-            {/if}
-
-            <div class="gym-groups-sub stack">
-              <strong class="section-title">Gym Groups</strong>
-              {#if scopeStore.autoGymGroups.length === 0}
-                <p class="muted small-text" style="margin:0;">None</p>
-              {:else}
-                {#each scopeStore.autoGymGroups as gym (gym.id)}
-                  <button
-                    type="button"
-                    class="scope-item"
-                    class:active={scopeStore.scope.kind === 'group' && scopeStore.scope.id === gym.id}
-                    onclick={() => scopeStore.selectGroup(gym)}
-                  >
-                    <div class="row" style="justify-content:space-between;">
-                      <strong>{gym.name}</strong>
-                      <span class="pill">{gym.client_ids.length}</span>
-                    </div>
-                  </button>
-                {/each}
-              {/if}
-            </div>
-          </section>
+          {@render scopeControls(false)}
         </aside>
       {/if}
 
@@ -622,6 +711,57 @@
     min-height: 42px;
     padding: 0;
     flex-shrink: 0;
+  }
+  .mobile-scope-btn {
+    display: none;
+    align-items: center;
+    gap: 0.4rem;
+    min-height: 40px;
+    max-width: 100%;
+    min-width: 0;
+    padding: 0.35rem 0.65rem;
+    font-weight: 600;
+    font-size: 0.9rem;
+    border-color: var(--border);
+  }
+  .mobile-scope-btn.mobile-scope-open {
+    border-color: var(--accent);
+  }
+  .mobile-scope-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .mobile-scope-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--danger);
+    color: #ffffff;
+    font-size: 0.7rem;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+  .mobile-scope-chevron {
+    flex-shrink: 0;
+    transition: transform 0.15s ease;
+  }
+  .mobile-scope-chevron.rotated {
+    transform: rotate(180deg);
+  }
+  .mobile-scope-drawer {
+    display: none;
+    padding-top: 0.65rem;
+    border-top: 1px solid var(--border-subtle);
+    max-height: min(72vh, 520px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    gap: 0.75rem;
   }
   .profile-control {
     position: relative;
@@ -873,6 +1013,18 @@
     }
     .mobile-menu-btn {
       display: inline-flex;
+    }
+    .mobile-scope-btn {
+      display: inline-flex;
+    }
+    .mobile-scope-drawer {
+      display: flex;
+    }
+    .brand-hide-mobile-trainer {
+      display: none;
+    }
+    .profile-col {
+      display: none;
     }
     .nav-links,
     .global-actions {
