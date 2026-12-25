@@ -35,7 +35,8 @@ type Service struct {
 	deps   Dependencies
 	gemini *GeminiClient
 
-	mu sync.RWMutex
+	mu   sync.RWMutex
+	dbMu sync.Mutex
 
 	// Issue #1: Profiles, Groups, Login History, Trainer-Only Client Notes
 	profiles     map[string]*Profile
@@ -107,17 +108,35 @@ func Register(mux *http.ServeMux, deps Dependencies) *Service {
 		formCheck:         make(map[string]*FormCheck),
 		reminders:         make(map[string]*Reminder),
 	}
-	svc.seedStarterLibrary()
+	if svc.deps.DB != nil {
+		if err := svc.hydrateFromDB(context.Background()); err != nil {
+			svc.deps.Logger.Error("fitness.persistence.startup_hydrate_failed", "err", err)
+		}
+		// Seed starter workouts and global equipment catalog only when the DB has none yet.
+		seeded := svc.seedStarterLibraryIfEmpty()
+		if seeded {
+			if err := svc.flushAllToDB(context.Background()); err != nil {
+				svc.deps.Logger.Error("fitness.persistence.seed_flush_failed", "err", err)
+			}
+		}
+	} else {
+		svc.seedStarterLibrary()
+	}
+
 	svc.wirePlatformHooks()
-	svc.registerShellRoutes(mux)
-	svc.registerAdminRoutes(mux)
-	svc.registerTrainerNoteRoutes(mux)
-	svc.registerWorkoutRoutes(mux)
-	svc.registerProgramRoutes(mux)
-	svc.registerScheduleRoutes(mux)
-	svc.registerWorkListRoutes(mux)
-	svc.registerEquipmentRoutes(mux)
-	svc.registerMessageRoutes(mux)
+
+	apiMux := http.NewServeMux()
+	svc.registerShellRoutes(apiMux)
+	svc.registerAdminRoutes(apiMux)
+	svc.registerTrainerNoteRoutes(apiMux)
+	svc.registerWorkoutRoutes(apiMux)
+	svc.registerProgramRoutes(apiMux)
+	svc.registerScheduleRoutes(apiMux)
+	svc.registerWorkListRoutes(apiMux)
+	svc.registerEquipmentRoutes(apiMux)
+	svc.registerMessageRoutes(apiMux)
+	mux.Handle("/api/fitness/", svc.persistMiddleware(apiMux))
+
 	svc.registerMCPTools()
 	return svc
 }
@@ -234,12 +253,33 @@ func (s *Service) ensureProfile(u *auth.User) *Profile {
 }
 
 func (s *Service) ensureProfileWithRequest(u *auth.User, r *http.Request) *Profile {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	var (
+		snap              *Profile
+		persistNeeded     bool
+		syncAuthRole      bool
+		syncAuthUserID    string
+		syncAuthEmail     string
+		syncAuthRoleValue string
+		syncAuthName      string
+	)
 
+	s.mu.Lock()
 	if p, ok := s.profiles[u.ID]; ok {
-		s.recordLoginLocked(u.ID, r)
-		return s.cloneProfileWithLoginsLocked(p)
+		if s.recordLoginLocked(u.ID, r) {
+			persistNeeded = true
+		}
+		snap = s.cloneProfileWithLoginsLocked(p)
+		s.mu.Unlock()
+		if persistNeeded && s.deps.DB != nil {
+			ctx := context.Background()
+			if r != nil {
+				ctx = r.Context()
+			}
+			if err := s.flushAllToDB(ctx); err != nil {
+				s.deps.Logger.Error("fitness.persistence.login_flush_failed", "user_id", u.ID, "err", err)
+			}
+		}
+		return snap
 	}
 
 	lowerEmail := strings.ToLower(strings.TrimSpace(u.Email))
@@ -256,14 +296,33 @@ func (s *Service) ensureProfileWithRequest(u *auth.User, r *http.Request) *Profi
 				existing.TrainerID = ""
 			}
 			s.recordLoginLocked(u.ID, r)
-			return s.cloneProfileWithLoginsLocked(existing)
+			snap = s.cloneProfileWithLoginsLocked(existing)
+			persistNeeded = true
+			syncAuthRole = true
+			syncAuthUserID = existing.UserID
+			syncAuthEmail = existing.Email
+			syncAuthRoleValue = existing.Role
+			syncAuthName = existing.DisplayName
+			s.mu.Unlock()
+			if s.deps.DB != nil {
+				ctx := context.Background()
+				if r != nil {
+					ctx = r.Context()
+				}
+				if err := s.flushAllToDB(ctx); err != nil {
+					s.deps.Logger.Error("fitness.persistence.rekey_flush_failed", "user_id", u.ID, "err", err)
+				}
+				if syncAuthRole {
+					if err := s.syncAuthUserRoleToDB(ctx, syncAuthUserID, syncAuthEmail, syncAuthRoleValue, syncAuthName); err != nil {
+						s.deps.Logger.Error("fitness.persistence.rekey_auth_role_sync_failed", "user_id", u.ID, "err", err)
+					}
+				}
+			}
+			return snap
 		}
 	}
 
-	role := RoleClient
-	if isBootstrapAdminUser(u) {
-		role = RoleAdmin
-	}
+	role := fitnessRoleFromAuthRole(u.Role, u.Email)
 	name := u.DisplayName
 	if name == "" {
 		name = u.Email
@@ -271,9 +330,14 @@ func (s *Service) ensureProfileWithRequest(u *auth.User, r *http.Request) *Profi
 
 	trainerID := ""
 	unlinked := false
-	if role == "client" {
+	statusBadge := "On Track"
+	if role == RoleClient {
 		// Newly registered client who did not match any trainer's pre-added email/phone.
 		unlinked = true
+	} else if role == RoleAdmin || role == RoleTrainer {
+		statusBadge = "Available"
+	} else if role == RoleSupport {
+		statusBadge = "Support"
 	}
 
 	p := &Profile{
@@ -283,17 +347,29 @@ func (s *Service) ensureProfileWithRequest(u *auth.User, r *http.Request) *Profi
 		Role:              role,
 		TrainerID:         trainerID,
 		Unlinked:          unlinked,
-		StatusBadge:       "On Track",
-		AvailableForCalls: true,
+		StatusBadge:       statusBadge,
+		AvailableForCalls: role != RoleSupport,
 		AIAutoReply:       false,
 		PreferredChannels: []string{"app", "email", "sms"},
 		UpdatedAt:         time.Now().UTC(),
 	}
 	s.profiles[u.ID] = p
 	s.recordLoginLocked(u.ID, r)
-	snap := s.cloneProfileWithLoginsLocked(p)
+	snap = s.cloneProfileWithLoginsLocked(p)
+	persistNeeded = true
+	s.mu.Unlock()
 
-	if role == "client" && s.deps.Chat != nil {
+	if persistNeeded && s.deps.DB != nil {
+		ctx := context.Background()
+		if r != nil {
+			ctx = r.Context()
+		}
+		if err := s.flushAllToDB(ctx); err != nil {
+			s.deps.Logger.Error("fitness.persistence.profile_create_flush_failed", "user_id", u.ID, "err", err)
+		}
+	}
+
+	if role == RoleClient && s.deps.Chat != nil {
 		roomTrainer := trainerID
 		if roomTrainer == "" {
 			roomTrainer = "trainer-default"
@@ -411,14 +487,14 @@ func (s *Service) autoAssignByPhoneLocked(p *Profile) bool {
 	return false
 }
 
-func (s *Service) recordLoginLocked(userID string, r *http.Request) {
+func (s *Service) recordLoginLocked(userID string, r *http.Request) bool {
 	if userID == "" {
-		return
+		return false
 	}
 	now := time.Now().UTC()
 	hist := s.loginHistory[userID]
 	if len(hist) > 0 && now.Sub(hist[0].LoggedInAt) < 5*time.Minute {
-		return
+		return false
 	}
 	ip := "127.0.0.1"
 	ua := "Fitness Web App"
@@ -435,7 +511,7 @@ func (s *Service) recordLoginLocked(userID string, r *http.Request) {
 		}
 	}
 	entry := &LoginHistoryEntry{
-		ID:         "log-" + newID()[:12],
+		ID:         s.newEntityUUID("log-"),
 		UserID:     userID,
 		Provider:   "google",
 		IPAddress:  ip,
@@ -446,6 +522,7 @@ func (s *Service) recordLoginLocked(userID string, r *http.Request) {
 	if len(s.loginHistory[userID]) > 25 {
 		s.loginHistory[userID] = s.loginHistory[userID][:25]
 	}
+	return true
 }
 
 func (s *Service) cloneProfileWithLoginsLocked(p *Profile) *Profile {
@@ -782,6 +859,12 @@ func (s *Service) dispatchDueReminders(ctx context.Context, now time.Time) {
 		due = append(due, &cp)
 	}
 	s.mu.Unlock()
+
+	if len(due) > 0 && s.deps.DB != nil {
+		if err := s.flushAllToDB(ctx); err != nil {
+			s.deps.Logger.Error("fitness.persistence.reminder_flush_failed", "err", err)
+		}
+	}
 
 	for _, rem := range due {
 		s.sendReminder(ctx, rem)

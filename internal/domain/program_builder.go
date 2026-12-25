@@ -949,7 +949,7 @@ func (s *Service) materializeRecurringScheduleLocked(prog *Program, grp *Program
 			setsReps = fmt.Sprintf("%dx%d", items[0].TargetSets, items[0].TargetReps)
 		}
 		ses := &ScheduledSession{
-			ID:                  "ses-" + newID()[:12],
+			ID:                  s.newEntityUUID("ses-"),
 			ProgramID:           prog.ID,
 			RecurringScheduleID: sched.ID,
 			WorkoutGroupID:      grp.ID,

@@ -273,7 +273,7 @@ func (s *Service) registerWorkoutRoutes(mux *http.ServeMux) {
 		}
 
 		wkt := &Workout{
-			ID:                "wkt-" + newID()[:12],
+			ID:                s.newEntityUUID("wkt-"),
 			TrainerID:         me.UserID,
 			Title:             title,
 			Description:       strings.TrimSpace(req.Description),

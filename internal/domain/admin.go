@@ -201,11 +201,10 @@ func (s *Service) handleAdminCreateAccount(w http.ResponseWriter, r *http.Reques
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if req.Email != "" {
 		for _, existing := range s.profiles {
 			if strings.ToLower(strings.TrimSpace(existing.Email)) == req.Email {
+				s.mu.Unlock()
 				http.Error(w, "an account with this email already exists; update it instead", http.StatusConflict)
 				return
 			}
@@ -215,6 +214,7 @@ func (s *Service) handleAdminCreateAccount(w http.ResponseWriter, r *http.Reques
 	if req.Role == RoleClient && req.TrainerID != "" {
 		tr, ok := s.profiles[req.TrainerID]
 		if !ok || !isCoachProfile(tr) {
+			s.mu.Unlock()
 			http.Error(w, "trainer_id must reference an existing trainer or admin", http.StatusBadRequest)
 			return
 		}
@@ -260,6 +260,13 @@ func (s *Service) handleAdminCreateAccount(w http.ResponseWriter, r *http.Reques
 
 	s.profiles[p.UserID] = p
 	snap := cloneProfile(p)
+	s.mu.Unlock()
+
+	if s.deps.DB != nil {
+		if err := s.syncAuthUserRoleToDB(r.Context(), snap.UserID, snap.Email, snap.Role, snap.DisplayName); err != nil {
+			s.deps.Logger.Error("fitness.persistence.admin_create_auth_sync_failed", "user_id", snap.UserID, "err", err)
+		}
+	}
 
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"account": snap,
@@ -287,10 +294,9 @@ func (s *Service) handleAdminUpdateAccount(w http.ResponseWriter, r *http.Reques
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	target, ok := s.profiles[targetID]
 	if !ok {
+		s.mu.Unlock()
 		http.Error(w, "account not found", http.StatusNotFound)
 		return
 	}
@@ -304,6 +310,7 @@ func (s *Service) handleAdminUpdateAccount(w http.ResponseWriter, r *http.Reques
 	if req.Role != nil {
 		nextRole := strings.ToLower(strings.TrimSpace(*req.Role))
 		if !isValidRole(nextRole) {
+			s.mu.Unlock()
 			http.Error(w, "invalid role", http.StatusBadRequest)
 			return
 		}
@@ -323,6 +330,7 @@ func (s *Service) handleAdminUpdateAccount(w http.ResponseWriter, r *http.Reques
 		} else {
 			tr, exists := s.profiles[tid]
 			if !exists || !isCoachProfile(tr) {
+				s.mu.Unlock()
 				http.Error(w, "trainer_id must reference an existing trainer or admin", http.StatusBadRequest)
 				return
 			}
@@ -332,6 +340,15 @@ func (s *Service) handleAdminUpdateAccount(w http.ResponseWriter, r *http.Reques
 	}
 	target.UpdatedAt = time.Now().UTC()
 	snap := cloneProfile(target)
+	s.mu.Unlock()
+
+	if s.deps.DB != nil {
+		if err := s.syncAuthUserRoleToDB(r.Context(), snap.UserID, snap.Email, snap.Role, snap.DisplayName); err != nil {
+			s.deps.Logger.Error("fitness.persistence.admin_update_auth_sync_failed", "user_id", snap.UserID, "err", err)
+			http.Error(w, "failed to sync account role to auth store", http.StatusInternalServerError)
+			return
+		}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"account": snap,

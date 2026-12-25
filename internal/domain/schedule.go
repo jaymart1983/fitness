@@ -318,7 +318,7 @@ func (s *Service) handleCreateSchedule(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	req.ID = "ses-" + newID()[:12]
+	req.ID = s.newEntityUUID("ses-")
 	req.CreatedAt = now.UTC()
 	req.UpdatedAt = req.CreatedAt
 	stored := cloneSession(&req)
@@ -997,7 +997,7 @@ func (s *Service) handleRecordSessionLog(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	if saved == nil {
-		req.ID = "slog-" + newID()[:12]
+		req.ID = s.newEntityUUID("slog-")
 		cp := req
 		s.sessionLogs[id] = append(s.sessionLogs[id], &cp)
 		saved = &cp
@@ -1106,7 +1106,7 @@ func (s *Service) autoCompleteAndCarryForwardLocked(ses *ScheduledSession, actor
 		}
 		unit := firstNonEmpty(item.Unit, "lb")
 		lg := &SessionWorkoutLog{
-			ID:               "slog-" + newID()[:12],
+			ID:               s.newEntityUUID("slog-"),
 			SessionID:        ses.ID,
 			ClientID:         ses.ClientID,
 			WorkoutID:        item.WorkoutID,
@@ -1588,7 +1588,7 @@ func (s *Service) handleSkipSessionExercise(w http.ResponseWriter, r *http.Reque
 	}
 	if savedLog == nil {
 		lg := &SessionWorkoutLog{
-			ID:               "slog-" + newID()[:12],
+			ID:               s.newEntityUUID("slog-"),
 			SessionID:        id,
 			ClientID:         ses.ClientID,
 			WorkoutID:        item.WorkoutID,
@@ -1890,7 +1890,7 @@ func (s *Service) handleAIGenerateSchedule(w http.ResponseWriter, r *http.Reques
 	optional = stampWorkoutOrigin(optional, addedRole, me.UserID, nowUTC)
 
 	ses := &ScheduledSession{
-		ID:               "ses-" + newID()[:12],
+		ID:               s.newEntityUUID("ses-"),
 		ProgramID:        programID,
 		ClientID:         clientID,
 		TrainerID:        trainerID,

@@ -98,7 +98,9 @@ func (s *Service) seedGlobalEquipmentDefaults() {
 }
 
 func (s *Service) registerEquipmentRoutes(mux *http.ServeMux) {
-	s.seedGlobalEquipmentDefaults()
+	if s.deps.DB == nil {
+		s.seedGlobalEquipmentDefaults()
+	}
 	reqAuth := s.deps.Auth.RequireAuth
 
 	// GET /api/fitness/equipment — returns scoped client equipment, resolved global+private+override catalog,
@@ -202,7 +204,7 @@ func (s *Service) registerEquipmentRoutes(mux *http.ServeMux) {
 				details = cat.Description
 			}
 			eq := &EquipmentItem{
-				ID:           "eq-" + newID()[:12],
+				ID:           s.newEntityUUID("eq-"),
 				ClientID:     clientID,
 				CatalogID:    cat.ID,
 				Name:         cat.Name,
@@ -255,7 +257,7 @@ func (s *Service) registerEquipmentRoutes(mux *http.ServeMux) {
 		}
 
 		catItem := &EquipmentCatalogItem{
-			ID:              "eqcat-" + newID()[:12],
+			ID:              s.newEntityUUID("eqcat-"),
 			Scope:           scope,
 			TrainerID:       me.UserID,
 			Name:            name,
@@ -277,7 +279,7 @@ func (s *Service) registerEquipmentRoutes(mux *http.ServeMux) {
 				firstPhoto = photoIDs[0]
 			}
 			eq := &EquipmentItem{
-				ID:           "eq-" + newID()[:12],
+				ID:           s.newEntityUUID("eq-"),
 				ClientID:     clientID,
 				CatalogID:    catItem.ID,
 				Name:         catItem.Name,
@@ -367,7 +369,7 @@ func (s *Service) registerEquipmentRoutes(mux *http.ServeMux) {
 		}
 		if ovr == nil {
 			ovr = &EquipmentCatalogItem{
-				ID:              "eqcat-ovr-" + newID()[:10],
+				ID:              s.newEntityUUID("eqcat-ovr-"),
 				Scope:           "override",
 				ParentGlobalID:  base.ID,
 				TrainerID:       me.UserID,
@@ -625,7 +627,7 @@ func (s *Service) registerEquipmentRoutes(mux *http.ServeMux) {
 		for _, item := range detected {
 			matchedID, confidence := s.matchCatalogEquipmentLocked(item.Name, item.Category, trainerID)
 			sub := &EquipmentIntakeItem{
-				ID:                  "eqsub-" + newID()[:12],
+				ID:                  s.newEntityUUID("eqsub-"),
 				ClientID:            clientID,
 				TrainerID:           trainerID,
 				MediaAssetIDs:       append([]string(nil), mediaIDs...),
@@ -820,7 +822,7 @@ func (s *Service) registerEquipmentRoutes(mux *http.ServeMux) {
 			}
 
 			catItem := &EquipmentCatalogItem{
-				ID:              "eqcat-" + newID()[:12],
+				ID:              s.newEntityUUID("eqcat-"),
 				Scope:           scope,
 				TrainerID:       me.UserID,
 				Name:            name,
@@ -1044,7 +1046,7 @@ func (s *Service) ensureClientEquipmentLocked(clientID string, cat *EquipmentCat
 		photoID = cat.PhotoAssetIDs[0]
 	}
 	eq := &EquipmentItem{
-		ID:           "eq-" + newID()[:12],
+		ID:           s.newEntityUUID("eq-"),
 		ClientID:     clientID,
 		CatalogID:    cat.ID,
 		Name:         cat.Name,
