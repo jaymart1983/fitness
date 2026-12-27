@@ -1,6 +1,10 @@
 <script lang="ts">
   import { apiFetch } from '$lib/mwap/api.js';
-  import { scopeStore } from '$lib/fitness/scope.svelte.js';
+  import {
+    scopeStore,
+    type GymMediaItem,
+    type OnboardingStatus
+  } from '$lib/fitness/scope.svelte.js';
 
   interface Summary {
     workout_count: number;
@@ -110,6 +114,132 @@
   let editingNoteId = $state<string | null>(null);
   let editingNoteBody = $state('');
   let editingNotePinned = $state(false);
+
+  // Client Guided Onboarding Checklist state
+  let onbName = $state('');
+  let onbPhone = $state('');
+  let onbAddress = $state('');
+  let onbGoals = $state('');
+  let onbHealth = $state('');
+  let onbHealthAccepted = $state(false);
+  let onbSaving = $state<'profile' | 'goals' | 'health' | ''>('');
+  let onbFeedback = $state('');
+  let onbError = $state('');
+  let onbStatus = $state<OnboardingStatus | null>(null);
+
+  // Trainer/Admin Client Onboarding Inspection state (Goals, My Gym, & authorized Health Concerns)
+  let clientOnboardingView = $state<{
+    goals?: string;
+    health_concerns?: string;
+    can_view_health_concerns: boolean;
+    gym_type?: string;
+    preferred_gym_name?: string;
+    preferred_gym_address?: string;
+    gym_notes?: string;
+    gym_media: GymMediaItem[];
+    equipment_count: number;
+    onboarding: OnboardingStatus | null;
+  } | null>(null);
+
+  const HEALTH_DISCLAIMER_FALLBACK =
+    'Privacy Notice: This app is not HIPAA-certified. Every effort is taken to keep your health information completely private and safe, and it is shared only with your assigned trainer and authorized administrators.';
+
+  const effectiveOnboarding = $derived(onbStatus ?? scopeStore.onboarding);
+  const onboardingPct = $derived.by(() => {
+    const st = effectiveOnboarding;
+    if (!st || !st.total_count) return 0;
+    return Math.round((st.completed_count / st.total_count) * 100);
+  });
+
+  function hydrateOnboardingDraft() {
+    const me = scopeStore.me;
+    if (!me) return;
+    onbName = me.display_name || '';
+    onbPhone = me.phone_number || '';
+    onbAddress = me.address || '';
+    onbGoals = me.goals || '';
+    onbHealth = me.health_concerns || '';
+    onbHealthAccepted = Boolean(me.health_disclaimer_accepted_at);
+    onbStatus = scopeStore.onboarding;
+  }
+
+  async function saveOnboardingStep(step: 'profile' | 'goals' | 'health', e: SubmitEvent) {
+    e.preventDefault();
+    if (onbSaving) return;
+    onbError = '';
+    onbFeedback = '';
+    if (step === 'health' && !onbHealthAccepted) {
+      onbError = 'Please acknowledge the Privacy Notice checkbox before saving your health information.';
+      return;
+    }
+    onbSaving = step;
+    try {
+      const payload: Record<string, unknown> = {};
+      if (step === 'profile') {
+        payload.display_name = onbName.trim();
+        payload.phone_number = onbPhone.trim();
+        payload.address = onbAddress.trim();
+      } else if (step === 'goals') {
+        payload.goals = onbGoals.trim();
+      } else if (step === 'health') {
+        payload.health_concerns = onbHealth.trim();
+        payload.accept_health_disclaimer = onbHealthAccepted;
+      }
+      const res = await apiFetch<{ onboarding: OnboardingStatus }>('/api/fitness/onboarding', {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      });
+      onbStatus = res.onboarding;
+      onbFeedback =
+        step === 'profile'
+          ? 'Profile saved.'
+          : step === 'goals'
+            ? 'Fitness goals saved.'
+            : 'Health notes saved.';
+      await scopeStore.refresh();
+    } catch (err) {
+      onbError = err instanceof Error ? err.message : 'Unable to save setup step.';
+    } finally {
+      onbSaving = '';
+    }
+  }
+
+  async function loadClientOnboardingView(clientId: string) {
+    if (!scopeStore.isTrainer || !clientId) {
+      clientOnboardingView = null;
+      return;
+    }
+    try {
+      const res = await apiFetch<{
+        profile?: {
+          goals?: string;
+          health_concerns?: string;
+          gym_type?: string;
+          preferred_gym_name?: string;
+          preferred_gym_address?: string;
+          gym_notes?: string;
+          gym_media?: GymMediaItem[];
+        };
+        can_view_health_concerns?: boolean;
+        onboarding?: OnboardingStatus;
+        equipment?: { id: string }[];
+      }>(`/api/fitness/clients/${encodeURIComponent(clientId)}/onboarding`);
+      clientOnboardingView = {
+        goals: res.profile?.goals,
+        health_concerns: res.profile?.health_concerns,
+        can_view_health_concerns: Boolean(res.can_view_health_concerns),
+        gym_type: res.profile?.gym_type,
+        preferred_gym_name: res.profile?.preferred_gym_name,
+        preferred_gym_address: res.profile?.preferred_gym_address,
+        gym_notes: res.profile?.gym_notes,
+        gym_media: res.profile?.gym_media ?? [],
+        equipment_count: res.equipment?.length ?? 0,
+        onboarding: res.onboarding ?? null
+      };
+    } catch {
+      clientOnboardingView = null;
+    }
+  }
 
   const upcomingSessions = $derived(
     sessions.filter((s) => !s.completed && s.status !== 'completed' && s.status !== 'canceled').slice(0, 6)
@@ -491,11 +621,16 @@
     noteError = '';
     editingNoteId = null;
     if (scopeStore.authenticated) {
+      if (!scopeStore.isTrainer && !scopeStore.isSupport) {
+        hydrateOnboardingDraft();
+      }
       void loadDashboard();
       if (scopeStore.isTrainer && cli) {
         void loadTrainerNotes(cli.user_id);
+        void loadClientOnboardingView(cli.user_id);
       } else {
         trainerNotes = [];
+        clientOnboardingView = null;
       }
     }
   });
@@ -861,6 +996,75 @@
         </section>
 
         <!-- Trainer-Only Client Notes (Strictly Hidden From Client) -->
+        {#if clientOnboardingView}
+          <section class="mwap-card stack" aria-label="Client onboarding, goals, gym and health overview">
+            <div class="row" style="justify-content:space-between;align-items:center;">
+              <h2 style="margin:0;">Client Goals, My Gym &amp; Health Info</h2>
+              {#if clientOnboardingView.onboarding}
+                <span class="pill">
+                  Setup: {clientOnboardingView.onboarding.completed_count}/{clientOnboardingView.onboarding.total_count}
+                </span>
+              {/if}
+            </div>
+            <div class="grid-2">
+              <div class="sub-box stack">
+                <strong class="mini-heading">Fitness Goals</strong>
+                <p class="note-body">{clientOnboardingView.goals || 'No fitness goals shared yet.'}</p>
+              </div>
+              {#if clientOnboardingView.can_view_health_concerns}
+                <div class="sub-box stack">
+                  <div class="row" style="justify-content:space-between;">
+                    <strong class="mini-heading">Health Concerns &amp; Considerations</strong>
+                    <span class="pill pill-private">Private</span>
+                  </div>
+                  <p class="note-body">{clientOnboardingView.health_concerns || 'None reported.'}</p>
+                </div>
+              {/if}
+            </div>
+            <div class="sub-box stack">
+              <div class="row" style="justify-content:space-between;">
+                <strong class="mini-heading">My Gym</strong>
+                <span class="pill">
+                  {clientOnboardingView.gym_type === 'home'
+                    ? 'Home Gym'
+                    : clientOnboardingView.gym_type === 'commercial'
+                      ? 'Commercial Gym'
+                      : 'Gym Setup'}
+                </span>
+              </div>
+              <p class="muted" style="margin:0;">
+                {clientOnboardingView.preferred_gym_name || 'No gym name yet'}
+                {#if clientOnboardingView.preferred_gym_address}
+                  · {clientOnboardingView.preferred_gym_address}
+                {/if}
+                · {clientOnboardingView.equipment_count} equipment item(s)
+              </p>
+              {#if clientOnboardingView.gym_notes}
+                <p class="note-body">{clientOnboardingView.gym_notes}</p>
+              {/if}
+              {#if clientOnboardingView.gym_media.length > 0}
+                <div class="gym-media-strip">
+                  {#each clientOnboardingView.gym_media as gm (gm.id)}
+                    <figure class="gym-media-thumb">
+                      {#if gm.kind === 'video'}
+                        <video controls playsinline src="/api/media/{encodeURIComponent(gm.asset_id)}" class="gym-thumb-el">
+                          <track kind="captions" />
+                        </video>
+                      {:else}
+                        <img src="/api/media/{encodeURIComponent(gm.asset_id)}" alt={gm.caption || 'Client gym'} class="gym-thumb-el" loading="lazy" />
+                      {/if}
+                      {#if gm.caption}
+                        <figcaption class="muted" style="font-size:0.76rem;">{gm.caption}</figcaption>
+                      {/if}
+                    </figure>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          </section>
+        {/if}
+
+        <!-- Trainer-Only Client Notes (Strictly Hidden From Client) -->
         <section class="mwap-card stack trainer-notes-card" aria-label="Trainer-only client notes">
           <div class="row" style="justify-content:space-between;align-items:center;">
             <div class="row">
@@ -984,12 +1188,179 @@
           <h1 style="margin:0;">Dashboard</h1>
         </section>
       {:else}
-        <!-- Client Dashboard Header -->
-        <section class="mwap-card row" style="justify-content:space-between;">
-          <h1 style="margin:0;">Dashboard</h1>
+        <!-- Client Assigned Trainer Status Banner -->
+        <section class="mwap-card trainer-status-card" aria-label="Assigned trainer status">
+          <div class="row" style="justify-content:space-between;align-items:center;gap:0.75rem;">
+            <div class="row" style="gap:0.75rem;align-items:center;">
+              {#if scopeStore.assignedTrainer}
+                {#if scopeStore.assignedTrainer.avatar_asset_id}
+                  <img
+                    src="/api/media/{encodeURIComponent(scopeStore.assignedTrainer.avatar_asset_id)}"
+                    alt={scopeStore.assignedTrainer.display_name}
+                    class="trainer-avatar"
+                  />
+                {:else}
+                  <span class="trainer-avatar-fallback" aria-hidden="true">
+                    {scopeStore.assignedTrainer.display_name.slice(0, 1).toUpperCase()}
+                  </span>
+                {/if}
+                <div class="stack" style="gap:0.15rem;">
+                  <span class="mini-heading muted">Assigned Trainer</span>
+                  <strong style="font-size:1.1rem;">{scopeStore.assignedTrainer.display_name}</strong>
+                </div>
+              {:else}
+                <div class="stack" style="gap:0.2rem;">
+                  <div class="row">
+                    <span class="pill pill-pending">Matching in Progress</span>
+                  </div>
+                  <strong style="font-size:1.05rem;">No Trainer Assigned Yet — Setup &amp; Matching in Progress</strong>
+                  <span class="muted">
+                    Complete your 4-step setup below so your trainer has everything ready on day one.
+                  </span>
+                </div>
+              {/if}
+            </div>
+            <a href="/messages" class="mwap-btn mwap-btn-primary">
+              {scopeStore.isUnlinkedClient ? 'Pre-Match Messages' : 'Message Trainer'}
+            </a>
+          </div>
         </section>
+
+        <!-- Guided Client Onboarding Task List (4 Steps) -->
+        {#if scopeStore.isUnlinkedClient || (effectiveOnboarding && effectiveOnboarding.completed_count < effectiveOnboarding.total_count)}
+          <section class="mwap-card stack onboarding-card" aria-label="Account setup checklist">
+            <div class="row" style="justify-content:space-between;align-items:center;">
+              <div>
+                <h1 style="margin:0;font-size:1.3rem;">Account Setup Checklist</h1>
+                <p class="muted" style="margin:0.2rem 0 0;">
+                  {effectiveOnboarding?.completed_count ?? 0} of {effectiveOnboarding?.total_count ?? 4} completed
+                </p>
+              </div>
+              <span class="pill" class:pill-live={onboardingPct === 100}>{onboardingPct}%</span>
+            </div>
+
+            <div class="progress-track" role="progressbar" aria-valuenow={effectiveOnboarding?.completed_count ?? 0} aria-valuemin={0} aria-valuemax={effectiveOnboarding?.total_count ?? 4}>
+              <div class="progress-fill" style="width:{onboardingPct}%;"></div>
+            </div>
+
+            {#if onbFeedback}
+              <div class="onb-status" role="status">{onbFeedback}</div>
+            {/if}
+            {#if onbError}
+              <div class="err-text" role="alert">{onbError}</div>
+            {/if}
+
+            <!-- Step 1: Complete Your Profile -->
+            <form class="step-card stack" onsubmit={(e) => saveOnboardingStep('profile', e)}>
+              <div class="row" style="justify-content:space-between;">
+                <strong>1. Complete Your Profile</strong>
+                <span class="pill" class:pill-live={effectiveOnboarding?.profile_complete}>
+                  {effectiveOnboarding?.profile_complete ? 'Completed ✓' : 'To Do'}
+                </span>
+              </div>
+              <div class="grid-3">
+                <label class="field-col">
+                  <span class="muted">Display Name</span>
+                  <input class="mwap-input" required placeholder="Your name" bind:value={onbName} />
+                </label>
+                <label class="field-col">
+                  <span class="muted">Phone Number</span>
+                  <input type="tel" class="mwap-input" placeholder="+1 555-0100" bind:value={onbPhone} />
+                </label>
+                <label class="field-col">
+                  <span class="muted">Address / City</span>
+                  <input class="mwap-input" placeholder="Street or city" bind:value={onbAddress} />
+                </label>
+              </div>
+              <div class="row" style="justify-content:flex-end;">
+                <button type="submit" class="mwap-btn mwap-btn-primary" disabled={onbSaving === 'profile'}>
+                  {onbSaving === 'profile' ? 'Saving…' : 'Save Profile'}
+                </button>
+              </div>
+            </form>
+
+            <!-- Step 2: Share Your Fitness Goals (paragraph box ONLY, NO title field) -->
+            <form class="step-card stack" onsubmit={(e) => saveOnboardingStep('goals', e)}>
+              <div class="row" style="justify-content:space-between;">
+                <strong>2. Share Your Fitness Goals</strong>
+                <span class="pill" class:pill-live={effectiveOnboarding?.goals_complete}>
+                  {effectiveOnboarding?.goals_complete ? 'Completed ✓' : 'To Do'}
+                </span>
+              </div>
+              <textarea
+                class="mwap-input note-textarea"
+                rows="3"
+                placeholder="Tell your trainer what you want to achieve, your timeline, and your preferred training style…"
+                bind:value={onbGoals}
+                aria-label="Fitness goals"
+              ></textarea>
+              <div class="row" style="justify-content:flex-end;">
+                <button type="submit" class="mwap-btn mwap-btn-primary" disabled={onbSaving === 'goals' || !onbGoals.trim()}>
+                  {onbSaving === 'goals' ? 'Saving…' : 'Save Goals'}
+                </button>
+              </div>
+            </form>
+
+            <!-- Step 3: Health Concerns & Medical Considerations + Mandatory Privacy Disclaimer -->
+            <form class="step-card stack" onsubmit={(e) => saveOnboardingStep('health', e)}>
+              <div class="row" style="justify-content:space-between;">
+                <strong>3. Health Concerns &amp; Medical Considerations</strong>
+                <span class="pill" class:pill-live={effectiveOnboarding?.health_complete}>
+                  {effectiveOnboarding?.health_complete ? 'Completed ✓' : 'To Do'}
+                </span>
+              </div>
+              <div class="disclaimer-box" role="note">
+                {effectiveOnboarding?.health_disclaimer_text || HEALTH_DISCLAIMER_FALLBACK}
+              </div>
+              <textarea
+                class="mwap-input note-textarea"
+                rows="3"
+                placeholder="Share injuries, surgeries, mobility limitations, or medical considerations (or type 'None')…"
+                bind:value={onbHealth}
+                aria-label="Health concerns and medical considerations"
+              ></textarea>
+              <label class="row" style="gap:0.5rem;align-items:flex-start;cursor:pointer;">
+                <input type="checkbox" bind:checked={onbHealthAccepted} style="margin-top:0.2rem;" />
+                <span class="muted">
+                  I have read and acknowledge the Privacy Notice above.
+                </span>
+              </label>
+              <div class="row" style="justify-content:flex-end;">
+                <button type="submit" class="mwap-btn mwap-btn-primary" disabled={onbSaving === 'health' || !onbHealthAccepted}>
+                  {onbSaving === 'health' ? 'Saving…' : 'Save Health Info'}
+                </button>
+              </div>
+            </form>
+
+            <!-- Step 4: Set Up My Gym & Equipment -->
+            <div class="step-card row" style="justify-content:space-between;align-items:center;">
+              <div class="stack" style="gap:0.2rem;">
+                <div class="row">
+                  <strong>4. Set Up My Gym &amp; Equipment</strong>
+                  <span class="pill" class:pill-live={effectiveOnboarding?.gym_complete}>
+                    {effectiveOnboarding?.gym_complete ? 'Completed ✓' : 'To Do'}
+                  </span>
+                </div>
+                <span class="muted">
+                  Choose Commercial or Home Gym, add your gym address, pick available equipment, and upload or record gym photos/videos.
+                </span>
+              </div>
+              <a href="/equipment" class="mwap-btn mwap-btn-primary">Open My Gym</a>
+            </div>
+
+            {#if scopeStore.isUnlinkedClient}
+              <div class="unlock-callout">
+                <strong>What unlocks once you are matched with a trainer:</strong>
+                <span class="muted">
+                  Custom multi-week Training Programs, Scheduled Workouts &amp; Live Tracking, Guided Workout Library, Form Check feedback, and Live Video Calls.
+                </span>
+              </div>
+            {/if}
+          </section>
+        {/if}
       {/if}
 
+      {#if !scopeStore.isUnlinkedClient}
       <!-- Modular Summary Widget Grid -->
       <section class="grid-3" aria-label="Summary metrics">
         <a href="/schedule" class="mwap-card stat-card">
@@ -1125,23 +1496,42 @@
             <div class="mwap-card stack">
               <h2 style="margin:0;">Unlinked Clients Looking for a Trainer</h2>
               {#each scopeStore.unlinkedClients as uc (uc.user_id)}
-                <div class="session-row">
-                  <div>
+                <div class="session-row" style="align-items:flex-start;">
+                  <div class="stack" style="gap:0.25rem;">
                     <strong>{uc.display_name}</strong>
                     <div class="muted">{uc.email || uc.phone_number || 'New signup'}</div>
+                    {#if uc.goals}
+                      <div class="muted"><strong>Goals:</strong> {uc.goals}</div>
+                    {/if}
+                    {#if uc.preferred_gym_name || uc.gym_type || (uc.gym_media?.length ?? 0) > 0}
+                      <div class="muted">
+                        <strong>My Gym:</strong>
+                        {uc.gym_type === 'home' ? 'Home Gym' : uc.gym_type === 'commercial' ? 'Commercial Gym' : 'Gym'}
+                        {#if uc.preferred_gym_name} · {uc.preferred_gym_name}{/if}
+                        {#if uc.equipment_count > 0} · {uc.equipment_count} equip{/if}
+                        {#if (uc.gym_media?.length ?? 0) > 0} · {uc.gym_media?.length} media{/if}
+                      </div>
+                    {/if}
+                    {#if scopeStore.isAdmin && uc.health_concerns}
+                      <div class="muted"><strong>Health (Admin):</strong> {uc.health_concerns}</div>
+                    {/if}
                   </div>
-                  <button
-                    type="button"
-                    class="mwap-btn mwap-btn-primary"
-                    onclick={() => scopeStore.claimClient(uc.user_id)}
-                  >
-                    Claim
-                  </button>
+                  <div class="row">
+                    <a href="/messages" class="mwap-btn">Intake Chat</a>
+                    <button
+                      type="button"
+                      class="mwap-btn mwap-btn-primary"
+                      onclick={() => scopeStore.claimClient(uc.user_id)}
+                    >
+                      Claim
+                    </button>
+                  </div>
                 </div>
               {/each}
             </div>
           {/if}
         </section>
+      {/if}
       {/if}
     </div>
   {/if}
@@ -1246,5 +1636,103 @@
   .err-text {
     color: var(--danger);
     font-size: 0.88rem;
+  }
+  .trainer-status-card {
+    border-color: var(--accent);
+  }
+  .trainer-avatar,
+  .trainer-avatar-fallback {
+    width: 44px;
+    height: 44px;
+    border-radius: 999px;
+    object-fit: cover;
+    flex-shrink: 0;
+  }
+  .trainer-avatar-fallback {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--accent);
+    color: var(--accent-ink);
+    font-weight: 700;
+    font-size: 1.05rem;
+  }
+  .pill-pending {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .progress-track {
+    width: 100%;
+    height: 10px;
+    border-radius: 999px;
+    background: var(--surface-2);
+    border: 1px solid var(--border-subtle);
+    overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.25s ease;
+  }
+  .step-card,
+  .sub-box {
+    padding: 0.85rem;
+    border-radius: var(--r-md);
+    background: var(--surface-2);
+    border: 1px solid var(--border-subtle);
+  }
+  .field-col {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+    font-size: 0.85rem;
+  }
+  .mini-heading {
+    font-size: 0.82rem;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+  .disclaimer-box {
+    padding: 0.65rem 0.8rem;
+    border-radius: var(--r-md);
+    border: 1px solid var(--accent);
+    background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+    font-size: 0.86rem;
+    line-height: 1.45;
+  }
+  .unlock-callout {
+    padding: 0.7rem 0.85rem;
+    border-radius: var(--r-md);
+    background: var(--surface);
+    border: 1px dashed var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    font-size: 0.88rem;
+  }
+  .onb-status {
+    color: var(--accent);
+    font-weight: 600;
+    font-size: 0.9rem;
+  }
+  .gym-media-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem;
+  }
+  .gym-media-thumb {
+    margin: 0;
+    width: 150px;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+  .gym-thumb-el {
+    width: 150px;
+    height: 100px;
+    object-fit: cover;
+    border-radius: var(--r-md);
+    border: 1px solid var(--border);
+    background: #0d1117;
   }
 </style>

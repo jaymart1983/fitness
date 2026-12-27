@@ -13,6 +13,33 @@ export interface LoginHistoryEntry {
 
 export type FitnessRole = 'admin' | 'trainer' | 'client' | 'support';
 
+export interface GymMediaItem {
+  id: string;
+  asset_id: string;
+  kind: 'image' | 'video';
+  caption?: string;
+  created_at: string;
+}
+
+export interface AssignedTrainerSummary {
+  user_id: string;
+  display_name: string;
+  email?: string;
+  avatar_asset_id?: string;
+  status_badge?: string;
+}
+
+export interface OnboardingStatus {
+  completed_count: number;
+  total_count: number;
+  profile_complete: boolean;
+  goals_complete: boolean;
+  health_complete: boolean;
+  gym_complete: boolean;
+  completed_at?: string;
+  health_disclaimer_text: string;
+}
+
 export interface FitnessProfile {
   user_id: string;
   email: string;
@@ -25,6 +52,9 @@ export interface FitnessProfile {
   preferred_gym_address?: string;
   preferred_gym_lat?: number | null;
   preferred_gym_lng?: number | null;
+  gym_type?: '' | 'commercial' | 'home';
+  gym_notes?: string;
+  gym_media?: GymMediaItem[];
   opt_out_email: boolean;
   opt_out_sms: boolean;
   opt_out_chat: boolean;
@@ -38,6 +68,9 @@ export interface FitnessProfile {
   available_for_calls: boolean;
   ai_auto_reply: boolean;
   goals?: string;
+  health_concerns?: string;
+  health_disclaimer_accepted_at?: string;
+  onboarding_completed_at?: string;
   login_history?: LoginHistoryEntry[];
 }
 
@@ -49,6 +82,9 @@ export interface ClientRosterEntry {
   avatar_asset_id?: string;
   preferred_gym_name?: string;
   preferred_gym_address?: string;
+  gym_type?: '' | 'commercial' | 'home';
+  gym_notes?: string;
+  gym_media?: GymMediaItem[];
   opt_out_email?: boolean;
   opt_out_sms?: boolean;
   opt_out_chat?: boolean;
@@ -61,6 +97,9 @@ export interface ClientRosterEntry {
   status_badge: string;
   status_note: string;
   goals?: string;
+  health_concerns?: string;
+  health_disclaimer_accepted_at?: string;
+  onboarding_completed_at?: string;
   ai_auto_reply: boolean;
   can_access: boolean;
   is_owner: boolean;
@@ -104,6 +143,8 @@ class FitnessScopeStore {
   loaded = $state(false);
   authenticated = $state(false);
   me = $state<FitnessProfile | null>(null);
+  assignedTrainer = $state<AssignedTrainerSummary | null>(null);
+  onboarding = $state<OnboardingStatus | null>(null);
   authUser = $state<SessionUser | null>(null);
   meResponse = $state<MeResponse | null>(null);
   capabilities = $state<string[]>([]);
@@ -148,6 +189,12 @@ class FitnessScopeStore {
 
   get isSupport(): boolean {
     return this.role === 'support';
+  }
+
+  /** True when the signed-in user is a client who has not yet been matched with a trainer. */
+  get isUnlinkedClient(): boolean {
+    if (!this.me || this.role !== 'client') return false;
+    return Boolean(this.me.unlinked) || !this.me.trainer_id;
   }
 
   get selectedClientId(): string | null {
@@ -205,6 +252,8 @@ class FitnessScopeStore {
       const [sum, authMe] = await Promise.all([
         apiFetch<{
           profile: FitnessProfile;
+          assigned_trainer?: AssignedTrainerSummary | null;
+          onboarding?: OnboardingStatus | null;
           capabilities?: string[];
           can_preview_roles?: boolean;
           sso_enabled?: boolean;
@@ -213,6 +262,8 @@ class FitnessScopeStore {
         apiFetch<MeResponse>('/api/me').catch(() => null)
       ]);
       this.me = sum.profile;
+      this.assignedTrainer = sum.assigned_trainer ?? null;
+      this.onboarding = sum.onboarding ?? null;
       this.meResponse = authMe;
       this.authUser = authMe?.user ?? {
         id: sum.profile.user_id,

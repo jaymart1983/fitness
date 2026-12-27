@@ -148,6 +148,120 @@ func (s *Service) registerEquipmentRoutes(mux *http.ServeMux) {
 		})
 	})))
 
+	// POST /api/fitness/my-gym/equipment — Authenticated client picks an item from the global catalog
+	// OR adds a custom equipment item to their own My Gym inventory (never publishes to the global catalog).
+	mux.Handle("POST /api/fitness/my-gym/equipment", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, _ := auth.UserFromContext(r.Context())
+		me := s.ensureProfile(u)
+		if !hasCapability(me, CapClientData) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			CatalogID string `json:"catalog_id"`
+			Name      string `json:"name"`
+			Category  string `json:"category"`
+			Details   string `json:"details"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+
+		now := time.Now().UTC()
+		s.mu.Lock()
+		catID := strings.TrimSpace(req.CatalogID)
+		name := strings.TrimSpace(req.Name)
+		category := strings.TrimSpace(req.Category)
+		details := strings.TrimSpace(req.Details)
+		photoID := ""
+
+		if catID != "" {
+			cat, ok := s.equipmentCatalog[catID]
+			if !ok {
+				s.mu.Unlock()
+				http.Error(w, "catalog equipment not found", http.StatusNotFound)
+				return
+			}
+			// Deduplicate if client already added this catalog item.
+			for _, existing := range s.equipment {
+				if existing.ClientID == me.UserID && existing.CatalogID == cat.ID {
+					cp := *existing
+					s.mu.Unlock()
+					writeJSON(w, http.StatusOK, cp)
+					return
+				}
+			}
+			if name == "" {
+				name = cat.Name
+			}
+			if category == "" {
+				category = cat.Category
+			}
+			if details == "" {
+				details = cat.Description
+			}
+			if len(cat.PhotoAssetIDs) > 0 {
+				photoID = cat.PhotoAssetIDs[0]
+			}
+		}
+		if name == "" {
+			s.mu.Unlock()
+			http.Error(w, "name or catalog_id is required", http.StatusBadRequest)
+			return
+		}
+		if category == "" {
+			category = "General"
+		}
+
+		eq := &EquipmentItem{
+			ID:           s.newEntityUUID("eq-"),
+			ClientID:     me.UserID,
+			CatalogID:    catID,
+			Name:         name,
+			Category:     category,
+			Details:      details,
+			PhotoAssetID: photoID,
+			Confirmed:    true,
+			CreatedAt:    now,
+		}
+		s.equipment[eq.ID] = eq
+		if p, ok := s.profiles[me.UserID]; ok {
+			p.UpdatedAt = now
+			s.refreshOnboardingCompletedLocked(p)
+		}
+		cp := *eq
+		s.mu.Unlock()
+
+		writeJSON(w, http.StatusCreated, cp)
+	})))
+
+	// DELETE /api/fitness/my-gym/equipment/{id} — Authenticated client removes an equipment item from their own My Gym.
+	mux.Handle("DELETE /api/fitness/my-gym/equipment/{id}", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, _ := auth.UserFromContext(r.Context())
+		me := s.ensureProfile(u)
+		if !hasCapability(me, CapClientData) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		id := strings.TrimSpace(r.PathValue("id"))
+		s.mu.Lock()
+		eq, ok := s.equipment[id]
+		if !ok {
+			s.mu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+			return
+		}
+		if eq.ClientID != me.UserID && !s.canAccessClient(me, eq.ClientID) {
+			s.mu.Unlock()
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		delete(s.equipment, id)
+		s.mu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	})))
+
 	// POST /api/fitness/equipment — Trainer/Admin/Support creation of Global or Private catalog equipment
 	// (and optional client assignment for coaches). Clients receive 403 Forbidden.
 	mux.Handle("POST /api/fitness/equipment", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { apiFetch } from '$lib/mwap/api.js';
-  import { scopeStore } from '$lib/fitness/scope.svelte.js';
+  import { scopeStore, type GymMediaItem } from '$lib/fitness/scope.svelte.js';
+  import MediaAttachmentInput from '$lib/components/MediaAttachmentInput.svelte';
 
   interface EquipmentBrandPhoto {
     asset_id: string;
@@ -93,6 +94,30 @@
   let statusMsg = $state('');
   let errorMsg = $state('');
 
+  // Client My Gym state (Commercial vs Home, Address, GPS, Notes, Equipment picker, Photos & Videos)
+  let gymType = $state<'' | 'commercial' | 'home'>('');
+  let gymName = $state('');
+  let gymAddress = $state('');
+  let gymLat = $state<number | null>(null);
+  let gymLng = $state<number | null>(null);
+  let gymNotes = $state('');
+  let gymMedia = $state<GymMediaItem[]>([]);
+  let savingGym = $state(false);
+  let locatingGym = $state(false);
+
+  // Client My Gym media uploader (uses reusable MediaAttachmentInput — zero raw asset IDs)
+  let newGymPhotoAssetId = $state('');
+  let newGymPhotoCaption = $state('');
+  let newGymVideoAssetId = $state('');
+  let newGymVideoCaption = $state('');
+
+  // Client My Gym custom equipment + catalog search
+  let myGymCatalogSearch = $state('');
+  let customEquipName = $state('');
+  let customEquipCategory = $state('Free Weights');
+  let customEquipDetails = $state('');
+  let addingMyEquip = $state(false);
+
   // Client scan state
   let scanning = $state(false);
   let scanNotes = $state('');
@@ -149,6 +174,170 @@
       );
     });
   });
+
+  const clientCatalogMatches = $derived.by(() => {
+    const q = myGymCatalogSearch.trim().toLowerCase();
+    return catalog.filter((item) => {
+      if (!q) return true;
+      return item.name.toLowerCase().includes(q) || item.category.toLowerCase().includes(q);
+    });
+  });
+
+  function hasCatalogItemInMyGym(catId: string): boolean {
+    return clientItems.some((ci) => ci.catalog_id === catId);
+  }
+
+  function syncMyGymFromProfile() {
+    const me = scopeStore.me;
+    if (!me) return;
+    gymType = me.gym_type || '';
+    gymName = me.preferred_gym_name || '';
+    gymAddress = me.preferred_gym_address || '';
+    gymLat = me.preferred_gym_lat ?? null;
+    gymLng = me.preferred_gym_lng ?? null;
+    gymNotes = me.gym_notes || '';
+    gymMedia = [...(me.gym_media ?? [])];
+  }
+
+  async function saveMyGymDetails(e?: SubmitEvent) {
+    e?.preventDefault();
+    savingGym = true;
+    errorMsg = '';
+    statusMsg = '';
+    try {
+      const payload: Record<string, unknown> = {
+        gym_type: gymType,
+        preferred_gym_name: gymName.trim(),
+        preferred_gym_address: gymAddress.trim(),
+        gym_notes: gymNotes.trim(),
+        gym_media: gymMedia
+      };
+      if (typeof gymLat === 'number' && typeof gymLng === 'number') {
+        payload.preferred_gym_lat = gymLat;
+        payload.preferred_gym_lng = gymLng;
+      }
+      await apiFetch('/api/fitness/onboarding', {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      });
+      statusMsg = 'My Gym details saved.';
+      await scopeStore.refresh();
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Unable to save My Gym details.';
+    } finally {
+      savingGym = false;
+    }
+  }
+
+  function captureGymGPS() {
+    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+      errorMsg = 'GPS location is unavailable in this browser.';
+      return;
+    }
+    locatingGym = true;
+    errorMsg = '';
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        gymLat = Number(pos.coords.latitude.toFixed(6));
+        gymLng = Number(pos.coords.longitude.toFixed(6));
+        locatingGym = false;
+        statusMsg = 'GPS pin captured — click Save My Gym Details to persist.';
+      },
+      () => {
+        locatingGym = false;
+        errorMsg = 'Unable to get GPS pin. Check location permission or enter your gym address above.';
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  }
+
+  async function appendMyGymMedia(kind: 'image' | 'video') {
+    const assetId = kind === 'image' ? newGymPhotoAssetId : newGymVideoAssetId;
+    const caption = (kind === 'image' ? newGymPhotoCaption : newGymVideoCaption).trim();
+    if (!assetId) return;
+    const nextItem: GymMediaItem = {
+      id: `gmed-${Date.now()}`,
+      asset_id: assetId,
+      kind,
+      caption,
+      created_at: new Date().toISOString()
+    };
+    gymMedia = [...gymMedia, nextItem];
+    if (kind === 'image') {
+      newGymPhotoAssetId = '';
+      newGymPhotoCaption = '';
+    } else {
+      newGymVideoAssetId = '';
+      newGymVideoCaption = '';
+    }
+    await saveMyGymDetails();
+  }
+
+  async function removeMyGymMedia(id: string) {
+    gymMedia = gymMedia.filter((m) => m.id !== id);
+    await saveMyGymDetails();
+  }
+
+  async function addCatalogItemToMyGym(cat: EquipmentCatalogItem) {
+    addingMyEquip = true;
+    errorMsg = '';
+    statusMsg = '';
+    try {
+      await apiFetch('/api/fitness/my-gym/equipment', {
+        method: 'POST',
+        body: JSON.stringify({ catalog_id: cat.id })
+      });
+      statusMsg = `Added ${cat.name} to My Gym.`;
+      await loadAll();
+      await scopeStore.refresh();
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Unable to add equipment.';
+    } finally {
+      addingMyEquip = false;
+    }
+  }
+
+  async function addCustomItemToMyGym(e: SubmitEvent) {
+    e.preventDefault();
+    if (!customEquipName.trim() || addingMyEquip) return;
+    addingMyEquip = true;
+    errorMsg = '';
+    statusMsg = '';
+    try {
+      await apiFetch('/api/fitness/my-gym/equipment', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: customEquipName.trim(),
+          category: customEquipCategory,
+          details: customEquipDetails.trim()
+        })
+      });
+      customEquipName = '';
+      customEquipDetails = '';
+      statusMsg = 'Custom equipment added to My Gym.';
+      await loadAll();
+      await scopeStore.refresh();
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Unable to add custom equipment.';
+    } finally {
+      addingMyEquip = false;
+    }
+  }
+
+  async function removeMyGymEquipment(id: string) {
+    errorMsg = '';
+    statusMsg = '';
+    try {
+      await apiFetch(`/api/fitness/my-gym/equipment/${encodeURIComponent(id)}`, {
+        method: 'DELETE'
+      });
+      statusMsg = 'Removed equipment item from My Gym.';
+      await loadAll();
+      await scopeStore.refresh();
+    } catch (err) {
+      errorMsg = err instanceof Error ? err.message : 'Unable to remove equipment.';
+    }
+  }
 
   const pendingSubmissions = $derived(
     submissions.filter((sub) => sub.status === 'pending')
@@ -498,6 +687,9 @@
     // Re-run whenever auth or scope changes.
     void scopeStore.scopeQueryString;
     if (scopeStore.authenticated) {
+      if (!scopeStore.isTrainer && !scopeStore.isSupport) {
+        syncMyGymFromProfile();
+      }
       void loadAll();
     }
   });
@@ -590,6 +782,49 @@
         </form>
       {/if}
     </section>
+
+    <!-- Selected Client's My Gym Details & Photos/Videos (Trainer View) -->
+    {#if scopeStore.selectedClient}
+      <section class="mwap-card stack">
+        <div class="row" style="justify-content:space-between;">
+          <h2 style="margin:0;">{scopeStore.selectedClient.display_name} — My Gym</h2>
+          <span class="pill">
+            {scopeStore.selectedClient.gym_type === 'home'
+              ? 'Home Gym'
+              : scopeStore.selectedClient.gym_type === 'commercial'
+                ? 'Commercial Gym'
+                : 'Gym Profile'}
+          </span>
+        </div>
+        <p class="muted" style="margin:0;">
+          {scopeStore.selectedClient.preferred_gym_name || 'No gym name set'}
+          {#if scopeStore.selectedClient.preferred_gym_address}
+            · {scopeStore.selectedClient.preferred_gym_address}
+          {/if}
+        </p>
+        {#if scopeStore.selectedClient.gym_notes}
+          <p style="margin:0;white-space:pre-wrap;">{scopeStore.selectedClient.gym_notes}</p>
+        {/if}
+        {#if (scopeStore.selectedClient.gym_media?.length ?? 0) > 0}
+          <div class="photo-strip">
+            {#each scopeStore.selectedClient.gym_media ?? [] as gm (gm.id)}
+              <figure class="photo-tile">
+                {#if gm.kind === 'video'}
+                  <video controls playsinline src="/api/media/{encodeURIComponent(gm.asset_id)}" class="gym-video-tile">
+                    <track kind="captions" />
+                  </video>
+                {:else}
+                  <img src="/api/media/{encodeURIComponent(gm.asset_id)}" alt={gm.caption || 'Client gym photo'} loading="lazy" />
+                {/if}
+                {#if gm.caption}
+                  <figcaption class="muted">{gm.caption}</figcaption>
+                {/if}
+              </figure>
+            {/each}
+          </div>
+        {/if}
+      </section>
+    {/if}
 
     <!-- Prominent Trainer Client AI Intake Review Queue -->
     <section class="mwap-card stack review-queue-card">
@@ -948,63 +1183,154 @@
       {/if}
     </section>
   {:else}
-    <!-- CLIENT VIEW -->
+    <!-- CLIENT VIEW: Dedicated "My Gym" Workspace -->
     <section class="mwap-card stack">
-      <h1 style="margin:0;">Equipment</h1>
-      <div class="row">
-        <input
-          class="mwap-input"
-          style="flex:1;min-width:220px;"
-          placeholder="Optional note (e.g. Home garage gym or Planet Fitness)"
-          bind:value={scanNotes}
-        />
-        <label class="mwap-btn mwap-btn-primary" style="cursor:pointer;">
-          {scanning ? 'Analyzing Gym Media…' : 'Upload / Capture Gym Photos or Video'}
-          <input
-            type="file"
-            accept="image/*,video/*"
-            capture="environment"
-            multiple
-            onchange={scanGymMedia}
-            hidden
-            disabled={scanning}
-          />
-        </label>
+      <div class="row" style="justify-content:space-between;align-items:center;">
+        <div>
+          <h1 style="margin:0;">My Gym</h1>
+          <p class="muted" style="margin:0.2rem 0 0;">
+            Share where you train, available equipment, and photos or walkthrough videos so your trainer can tailor every workout.
+          </p>
+        </div>
+        {#if gymType}
+          <span class="pill pill-global">{gymType === 'home' ? 'Home Gym' : 'Commercial Gym'}</span>
+        {/if}
       </div>
+
+      <form class="stack" onsubmit={saveMyGymDetails}>
+        <div class="row" role="group" aria-label="Gym type">
+          <button
+            type="button"
+            class="mwap-btn"
+            class:mwap-btn-primary={gymType === 'commercial'}
+            onclick={() => (gymType = 'commercial')}
+          >
+            Commercial Gym
+          </button>
+          <button
+            type="button"
+            class="mwap-btn"
+            class:mwap-btn-primary={gymType === 'home'}
+            onclick={() => (gymType = 'home')}
+          >
+            Home Gym
+          </button>
+        </div>
+
+        <div class="grid-2">
+          <label class="field">
+            <span>Gym Name</span>
+            <input
+              class="mwap-input"
+              placeholder={gymType === 'home' ? 'e.g. Garage Gym, Basement Studio' : 'e.g. Planet Fitness, YMCA'}
+              bind:value={gymName}
+            />
+          </label>
+          <label class="field">
+            <span>Gym Address</span>
+            <input
+              class="mwap-input"
+              placeholder="Street address, city, state"
+              bind:value={gymAddress}
+            />
+          </label>
+        </div>
+
+        <div class="row" style="align-items:center;gap:0.6rem;">
+          <button type="button" class="mwap-btn" disabled={locatingGym} onclick={captureGymGPS}>
+            {locatingGym ? 'Locating…' : gymLat !== null ? 'Update GPS Pin' : 'Pin Current GPS Location (Optional)'}
+          </button>
+          {#if gymLat !== null && gymLng !== null}
+            <span class="pill pill-match">GPS Pin Saved ({gymLat.toFixed(4)}, {gymLng.toFixed(4)})</span>
+          {/if}
+        </div>
+
+        <label class="field">
+          <span>Gym Notes (optional)</span>
+          <textarea
+            class="mwap-input"
+            rows="2"
+            placeholder="Access hours, space constraints, cable attachments, favorite areas…"
+            bind:value={gymNotes}
+          ></textarea>
+        </label>
+
+        <div class="row" style="justify-content:flex-end;">
+          <button type="submit" class="mwap-btn mwap-btn-primary" disabled={savingGym}>
+            {savingGym ? 'Saving…' : 'Save My Gym Details'}
+          </button>
+        </div>
+      </form>
     </section>
 
-    <!-- Client Submission Statuses -->
+    <!-- Gym Photos & Walkthrough Videos (Reusable MediaAttachmentInput: Upload or Record) -->
     <section class="mwap-card stack">
-      <h2 style="margin:0;">Submitted Gym Scans ({submissions.length})</h2>
-      {#if submissions.length === 0}
-        <p class="muted" style="margin:0;">No scans yet.</p>
-      {:else}
+      <div class="row" style="justify-content:space-between;">
+        <h2 style="margin:0;">Gym Photos &amp; Walkthrough Videos ({gymMedia.length})</h2>
+      </div>
+
+      <div class="grid-2">
+        <div class="sub-panel stack">
+          <MediaAttachmentInput
+            kind="image"
+            label="Add a Gym Photo"
+            hint="Upload a photo of your racks, weights, or gym floor."
+            bind:value={newGymPhotoAssetId}
+            allowRecord={false}
+          />
+          {#if newGymPhotoAssetId}
+            <input
+              class="mwap-input"
+              placeholder="Caption (optional, e.g. Dumbbell rack)"
+              bind:value={newGymPhotoCaption}
+            />
+            <button type="button" class="mwap-btn mwap-btn-primary" onclick={() => appendMyGymMedia('image')}>
+              Save Photo to My Gym
+            </button>
+          {/if}
+        </div>
+
+        <div class="sub-panel stack">
+          <MediaAttachmentInput
+            kind="video"
+            label="Add a Walkthrough Video"
+            hint="Upload a video clip or record a quick walkthrough right in the app."
+            bind:value={newGymVideoAssetId}
+          />
+          {#if newGymVideoAssetId}
+            <input
+              class="mwap-input"
+              placeholder="Caption (optional, e.g. Full gym tour)"
+              bind:value={newGymVideoCaption}
+            />
+            <button type="button" class="mwap-btn mwap-btn-primary" onclick={() => appendMyGymMedia('video')}>
+              Save Video to My Gym
+            </button>
+          {/if}
+        </div>
+      </div>
+
+      {#if gymMedia.length > 0}
         <div class="grid-2">
-          {#each submissions as sub (sub.id)}
-            <article class="equip-card">
-              <div class="stack" style="gap:0.3rem;">
-                <div class="row">
-                  <strong>{sub.ai_suggested_name}</strong>
-                  <span class="pill">{sub.ai_suggested_category}</span>
-                  <span
-                    class="pill"
-                    class:pill-accent={sub.status === 'pending'}
-                    class:pill-match={sub.status === 'approved' || sub.status === 'merged'}
-                  >
-                    {submissionStatusLabel(sub.status)}
-                  </span>
-                </div>
-                {#if sub.matched_equipment_name}
-                  <p class="muted" style="margin:0;">
-                    {sub.status === 'merged' ? 'Linked to:' : 'Matched catalog:'} {sub.matched_equipment_name}
-                  </p>
-                {/if}
-                {#if sub.ai_suggested_details}
-                  <p class="muted" style="margin:0;">{sub.ai_suggested_details}</p>
-                {/if}
-                {#if sub.reviewer_notes}
-                  <p class="muted" style="margin:0;">Trainer note: {sub.reviewer_notes}</p>
-                {/if}
+          {#each gymMedia as gm (gm.id)}
+            <article class="equip-card stack">
+              {#if gm.kind === 'video'}
+                <video controls playsinline src="/api/media/{encodeURIComponent(gm.asset_id)}" class="my-gym-video">
+                  <track kind="captions" />
+                </video>
+              {:else}
+                <img
+                  src="/api/media/{encodeURIComponent(gm.asset_id)}"
+                  alt={gm.caption || 'My Gym photo'}
+                  class="my-gym-photo"
+                  loading="lazy"
+                />
+              {/if}
+              <div class="row" style="justify-content:space-between;width:100%;">
+                <span class="muted">{gm.caption || (gm.kind === 'video' ? 'Walkthrough Video' : 'Gym Photo')}</span>
+                <button type="button" class="mwap-btn btn-danger" onclick={() => removeMyGymMedia(gm.id)}>
+                  Delete
+                </button>
               </div>
             </article>
           {/each}
@@ -1012,11 +1338,14 @@
       {/if}
     </section>
 
-    <!-- Client Confirmed / Matched Gym Equipment -->
+    <!-- Available Equipment: Client Inventory + Global Catalog Picker + Custom Add -->
     <section class="mwap-card stack">
-      <h2 style="margin:0;">Matched Equipment ({clientItems.length})</h2>
+      <div class="row" style="justify-content:space-between;">
+        <h2 style="margin:0;">My Available Equipment ({clientItems.length})</h2>
+      </div>
+
       {#if clientItems.length === 0}
-        <p class="muted" style="margin:0;">No equipment yet.</p>
+        <p class="muted" style="margin:0;">Pick equipment from the catalog below or add custom items.</p>
       {:else}
         <div class="grid-2">
           {#each clientItems as item (item.id)}
@@ -1032,13 +1361,102 @@
                 {#if item.details}
                   <p class="muted" style="margin:0;">{item.details}</p>
                 {/if}
-                {#if item.photo_asset_id}
-                  <img
-                    class="client-thumb"
-                    src={`/api/media/${encodeURIComponent(item.photo_asset_id)}`}
-                    alt={item.name}
-                    loading="lazy"
-                  />
+              </div>
+              <button type="button" class="mwap-btn btn-danger" onclick={() => removeMyGymEquipment(item.id)}>
+                Remove
+              </button>
+            </article>
+          {/each}
+        </div>
+      {/if}
+
+      <form class="sub-panel stack" onsubmit={addCustomItemToMyGym}>
+        <strong style="font-size:0.92rem;">Add Custom Equipment</strong>
+        <div class="grid-3">
+          <input class="mwap-input" required placeholder="Equipment name (e.g. Sandbag)" bind:value={customEquipName} />
+          <select class="mwap-input" bind:value={customEquipCategory}>
+            {#each CATEGORIES as cat (cat)}
+              <option value={cat}>{cat}</option>
+            {/each}
+          </select>
+          <input class="mwap-input" placeholder="Details / weights (optional)" bind:value={customEquipDetails} />
+        </div>
+        <div class="row" style="justify-content:flex-end;">
+          <button type="submit" class="mwap-btn mwap-btn-primary" disabled={addingMyEquip || !customEquipName.trim()}>
+            + Add Custom Item
+          </button>
+        </div>
+      </form>
+
+      <div class="stack" style="gap:0.5rem;">
+        <div class="row" style="justify-content:space-between;">
+          <strong style="font-size:0.92rem;">Pick from Equipment Catalog</strong>
+          <input
+            class="mwap-input"
+            style="max-width:240px;"
+            placeholder="Filter catalog…"
+            bind:value={myGymCatalogSearch}
+          />
+        </div>
+        <div class="catalog-chip-grid">
+          {#each clientCatalogMatches as cat (cat.id)}
+            {@const added = hasCatalogItemInMyGym(cat.id)}
+            <button
+              type="button"
+              class="mwap-btn catalog-pick-btn"
+              class:mwap-btn-primary={added}
+              disabled={added || addingMyEquip}
+              onclick={() => addCatalogItemToMyGym(cat)}
+            >
+              <span>{cat.name}</span>
+              <span class="muted" style="font-size:0.75rem;">{added ? '✓ Added' : '+ Add'}</span>
+            </button>
+          {/each}
+        </div>
+      </div>
+    </section>
+
+    <!-- Optional AI Gym Equipment Scanner -->
+    <section class="mwap-card stack">
+      <h2 style="margin:0;">AI Equipment Scanner (Optional)</h2>
+      <div class="row">
+        <input
+          class="mwap-input"
+          style="flex:1;min-width:220px;"
+          placeholder="Optional note (e.g. Home garage gym or Planet Fitness)"
+          bind:value={scanNotes}
+        />
+        <label class="mwap-btn" style="cursor:pointer;">
+          {scanning ? 'Analyzing Gym Media…' : 'Scan Photos / Video with AI'}
+          <input
+            type="file"
+            accept="image/*,video/*"
+            capture="environment"
+            multiple
+            onchange={scanGymMedia}
+            hidden
+            disabled={scanning}
+          />
+        </label>
+      </div>
+      {#if submissions.length > 0}
+        <div class="grid-2">
+          {#each submissions as sub (sub.id)}
+            <article class="equip-card">
+              <div class="stack" style="gap:0.3rem;">
+                <div class="row">
+                  <strong>{sub.ai_suggested_name}</strong>
+                  <span class="pill">{sub.ai_suggested_category}</span>
+                  <span
+                    class="pill"
+                    class:pill-accent={sub.status === 'pending'}
+                    class:pill-match={sub.status === 'approved' || sub.status === 'merged'}
+                  >
+                    {submissionStatusLabel(sub.status)}
+                  </span>
+                </div>
+                {#if sub.ai_suggested_details}
+                  <p class="muted" style="margin:0;">{sub.ai_suggested_details}</p>
                 {/if}
               </div>
             </article>
@@ -1100,8 +1518,7 @@
     gap: 0.25rem;
     font-size: 0.78rem;
   }
-  .photo-tile img,
-  .client-thumb {
+  .photo-tile img {
     width: 132px;
     height: 92px;
     object-fit: cover;
@@ -1157,5 +1574,35 @@
   }
   .alert-status {
     border-color: var(--accent);
+  }
+  .my-gym-photo,
+  .my-gym-video {
+    width: 100%;
+    max-height: 220px;
+    object-fit: cover;
+    border-radius: var(--r-md);
+    border: 1px solid var(--border);
+    background: #0d1117;
+  }
+  .gym-video-tile {
+    width: 132px;
+    height: 92px;
+    object-fit: cover;
+    border-radius: var(--r-md);
+    border: 1px solid var(--border);
+    background: #0d1117;
+  }
+  .catalog-chip-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }
+  .catalog-pick-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    min-height: 34px;
+    padding: 0.25rem 0.65rem;
+    font-size: 0.85rem;
   }
 </style>

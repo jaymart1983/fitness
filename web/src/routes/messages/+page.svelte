@@ -42,6 +42,7 @@
     client_opt_out_chat: boolean;
     client_mirror_email: boolean;
     client_mirror_sms: boolean;
+    is_intake?: boolean;
     unanswered: boolean;
     messages: MessageItem[];
   }
@@ -699,6 +700,9 @@
                     <div class="row" style="justify-content:space-between;">
                       <div class="row" style="gap:0.35rem;">
                         <strong>{th.client_name || th.client_id}</strong>
+                        {#if th.is_intake}
+                          <span class="pill pill-intake">Pre-Match Intake</span>
+                        {/if}
                         {#if th.priority === 'high' || th.priority === 'in_workout'}
                           <span class="pill pill-priority">High Priority · In-Workout</span>
                         {/if}
@@ -941,9 +945,21 @@
     <!-- CLIENT VIEW: Single Unified Thread Pane across Chat, Email, SMS + Form Check Upload -->
     <section class="mwap-card stack">
       <div class="row" style="justify-content:space-between;">
-        <h2 style="margin:0;">Conversation with Your Trainer</h2>
+        <h2 style="margin:0;">
+          {scopeStore.isUnlinkedClient
+            ? 'Pre-Match Intake Chat (Admin & Trainer Matching)'
+            : scopeStore.assignedTrainer
+              ? `Conversation with ${scopeStore.assignedTrainer.display_name}`
+              : 'Conversation with Your Trainer'}
+        </h2>
         <span class="pill">{unifiedMessages.length} messages</span>
       </div>
+
+      {#if scopeStore.isUnlinkedClient}
+        <p class="muted" style="margin:0;">
+          No trainer assigned yet — messages sent here go directly to the Admin &amp; Trainer Matching team and stay visible to your trainer once you are matched.
+        </p>
+      {/if}
 
       {#if unifiedMessages.length === 0}
         <p class="muted" style="margin:0;">
@@ -1030,19 +1046,23 @@
 
       <!-- Client Chat Composer -->
       <form class="compose-box stack" onsubmit={sendClientChat}>
-        <div class="row" style="justify-content:space-between;">
-          <label class="recipient-chip">
-            <input type="checkbox" bind:checked={clientInWorkout} />
-            <span>In-Workout High-Priority Chat</span>
-          </label>
-          {#if clientSessionId}
-            <span class="pill pill-priority">Session: {clientSessionId}</span>
-          {/if}
-        </div>
+        {#if !scopeStore.isUnlinkedClient}
+          <div class="row" style="justify-content:space-between;">
+            <label class="recipient-chip">
+              <input type="checkbox" bind:checked={clientInWorkout} />
+              <span>In-Workout High-Priority Chat</span>
+            </label>
+            {#if clientSessionId}
+              <span class="pill pill-priority">Session: {clientSessionId}</span>
+            {/if}
+          </div>
+        {/if}
         <textarea
           class="mwap-input"
           rows="2"
-          placeholder="Message your trainer…"
+          placeholder={scopeStore.isUnlinkedClient
+            ? 'Ask a question or share matching preferences with our team…'
+            : 'Message your trainer…'}
           bind:value={clientChatBody}
         ></textarea>
         <div class="row" style="justify-content:flex-end;">
@@ -1057,7 +1077,8 @@
       </form>
     </section>
 
-    <!-- Client Form-Check Attachment Upload -->
+    <!-- Client Form-Check Attachment Upload (Unlocked once matched with a trainer) -->
+    {#if !scopeStore.isUnlinkedClient}
     <section class="mwap-card stack">
       <h2 style="margin:0;">Form Check Attachment Upload</h2>
       <p class="muted" style="margin:0;">
@@ -1115,6 +1136,7 @@
         </div>
       {/if}
     </section>
+    {/if}
   {/if}
 </div>
 
@@ -1212,6 +1234,11 @@
   .pill-cross {
     border-color: var(--accent);
     color: var(--accent);
+  }
+  .pill-intake {
+    background: var(--accent);
+    color: var(--accent-ink);
+    border-color: var(--accent);
   }
   .pill-channel {
     font-size: 0.7rem;

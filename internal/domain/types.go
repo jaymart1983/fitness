@@ -33,69 +33,111 @@ type Dependencies struct {
 
 // ---------- Issue #1: Shell, Profiles, Groups, Login History & Notifications ----------
 
+// GymMediaItem represents a client-uploaded or recorded photo/walkthrough video of their gym.
+type GymMediaItem struct {
+	ID        string    `json:"id"`
+	AssetID   string    `json:"asset_id"`
+	Kind      string    `json:"kind"` // "image" | "video"
+	Caption   string    `json:"caption,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// AssignedTrainerSummary exposes safe public details of a client's matched trainer.
+type AssignedTrainerSummary struct {
+	UserID        string `json:"user_id"`
+	DisplayName   string `json:"display_name"`
+	Email         string `json:"email,omitempty"`
+	AvatarAssetID string `json:"avatar_asset_id,omitempty"`
+	StatusBadge   string `json:"status_badge,omitempty"`
+}
+
+// OnboardingStatus summarizes a client's 4-step guided Account Setup progress.
+type OnboardingStatus struct {
+	CompletedCount       int        `json:"completed_count"`
+	TotalCount           int        `json:"total_count"`
+	ProfileComplete      bool       `json:"profile_complete"`
+	GoalsComplete        bool       `json:"goals_complete"`
+	HealthComplete       bool       `json:"health_complete"`
+	GymComplete          bool       `json:"gym_complete"`
+	CompletedAt          *time.Time `json:"completed_at,omitempty"`
+	HealthDisclaimerText string     `json:"health_disclaimer_text"`
+}
+
 // Profile holds trainer/client role, personal details, preferred gym, opt-outs,
-// chat mirroring, ownership, sharing, status, and AI settings.
+// chat mirroring, ownership, sharing, status, onboarding, My Gym media, and AI settings.
 type Profile struct {
-	UserID               string              `json:"user_id"`
-	Email                string              `json:"email"`
-	DisplayName          string              `json:"display_name"`
-	Role                 string              `json:"role"` // "trainer" | "client"
-	Address              string              `json:"address,omitempty"`
-	PhoneNumber          string              `json:"phone_number"`
-	AvatarAssetID        string              `json:"avatar_asset_id,omitempty"`
-	PreferredGymName     string              `json:"preferred_gym_name,omitempty"`
-	PreferredGymAddress  string              `json:"preferred_gym_address,omitempty"`
-	PreferredGymLat      *float64            `json:"preferred_gym_lat,omitempty"`
-	PreferredGymLng      *float64            `json:"preferred_gym_lng,omitempty"`
-	OptOutEmail          bool                `json:"opt_out_email"`
-	OptOutSMS            bool                `json:"opt_out_sms"`
-	OptOutChat           bool                `json:"opt_out_chat"`
-	ChatMirrorEmail      bool                `json:"chat_mirror_email"`
-	ChatMirrorSMS        bool                `json:"chat_mirror_sms"`
-	Unlinked             bool                `json:"unlinked"`
-	InvitedByTrainerID   string              `json:"invited_by_trainer_id,omitempty"`
-	TrainerID            string              `json:"trainer_id,omitempty"`
-	SharedWithTrainerIDs []string            `json:"shared_with_trainer_ids,omitempty"`
-	StatusBadge          string              `json:"status_badge"` // "On Track", "Needs Check-In", "Form Review", "Paused"
-	StatusNote           string              `json:"status_note,omitempty"`
-	AvailableForCalls    bool                `json:"available_for_calls"`
-	AIAutoReply          bool                `json:"ai_auto_reply"`
-	PreferredChannels    []string            `json:"preferred_channels"`
-	Goals                string              `json:"goals,omitempty"`
-	Notes                string              `json:"notes,omitempty"`
-	PaymentSummary       string              `json:"payment_summary,omitempty"`
-	LoginHistory         []LoginHistoryEntry `json:"login_history,omitempty"`
-	UpdatedAt            time.Time           `json:"updated_at"`
+	UserID                     string              `json:"user_id"`
+	Email                      string              `json:"email"`
+	DisplayName                string              `json:"display_name"`
+	Role                       string              `json:"role"` // "admin" | "trainer" | "client" | "support"
+	Address                    string              `json:"address,omitempty"`
+	PhoneNumber                string              `json:"phone_number"`
+	AvatarAssetID              string              `json:"avatar_asset_id,omitempty"`
+	PreferredGymName           string              `json:"preferred_gym_name,omitempty"`
+	PreferredGymAddress        string              `json:"preferred_gym_address,omitempty"`
+	PreferredGymLat            *float64            `json:"preferred_gym_lat,omitempty"`
+	PreferredGymLng            *float64            `json:"preferred_gym_lng,omitempty"`
+	GymType                    string              `json:"gym_type,omitempty"` // "" | "commercial" | "home"
+	GymNotes                   string              `json:"gym_notes,omitempty"`
+	GymMedia                   []GymMediaItem      `json:"gym_media,omitempty"`
+	OptOutEmail                bool                `json:"opt_out_email"`
+	OptOutSMS                  bool                `json:"opt_out_sms"`
+	OptOutChat                 bool                `json:"opt_out_chat"`
+	ChatMirrorEmail            bool                `json:"chat_mirror_email"`
+	ChatMirrorSMS              bool                `json:"chat_mirror_sms"`
+	Unlinked                   bool                `json:"unlinked"`
+	InvitedByTrainerID         string              `json:"invited_by_trainer_id,omitempty"`
+	TrainerID                  string              `json:"trainer_id,omitempty"`
+	SharedWithTrainerIDs       []string            `json:"shared_with_trainer_ids,omitempty"`
+	StatusBadge                string              `json:"status_badge"` // "On Track", "Needs Check-In", "Form Review", "Paused"
+	StatusNote                 string              `json:"status_note,omitempty"`
+	AvailableForCalls          bool                `json:"available_for_calls"`
+	AIAutoReply                bool                `json:"ai_auto_reply"`
+	PreferredChannels          []string            `json:"preferred_channels"`
+	Goals                      string              `json:"goals,omitempty"`
+	HealthConcerns             string              `json:"health_concerns,omitempty"`
+	HealthDisclaimerAcceptedAt *time.Time          `json:"health_disclaimer_accepted_at,omitempty"`
+	OnboardingCompletedAt      *time.Time          `json:"onboarding_completed_at,omitempty"`
+	Notes                      string              `json:"notes,omitempty"`
+	PaymentSummary             string              `json:"payment_summary,omitempty"`
+	LoginHistory               []LoginHistoryEntry `json:"login_history,omitempty"`
+	UpdatedAt                  time.Time           `json:"updated_at"`
 }
 
 // ClientRosterEntry is the trainer-facing summary card for a client in the Profile Column.
 type ClientRosterEntry struct {
-	UserID               string   `json:"user_id"`
-	DisplayName          string   `json:"display_name"`
-	Email                string   `json:"email,omitempty"`
-	PhoneNumber          string   `json:"phone_number,omitempty"`
-	AvatarAssetID        string   `json:"avatar_asset_id,omitempty"`
-	PreferredGymName     string   `json:"preferred_gym_name,omitempty"`
-	PreferredGymAddress  string   `json:"preferred_gym_address,omitempty"`
-	OptOutEmail          bool     `json:"opt_out_email"`
-	OptOutSMS            bool     `json:"opt_out_sms"`
-	OptOutChat           bool     `json:"opt_out_chat"`
-	ChatMirrorEmail      bool     `json:"chat_mirror_email"`
-	ChatMirrorSMS        bool     `json:"chat_mirror_sms"`
-	Unlinked             bool     `json:"unlinked"`
-	TrainerID            string   `json:"trainer_id"`
-	TrainerName          string   `json:"trainer_name"`
-	SharedWithTrainerIDs []string `json:"shared_with_trainer_ids,omitempty"`
-	StatusBadge          string   `json:"status_badge"`
-	StatusNote           string   `json:"status_note"`
-	Goals                string   `json:"goals,omitempty"`
-	AIAutoReply          bool     `json:"ai_auto_reply"`
-	CanAccess            bool     `json:"can_access"`
-	IsOwner              bool     `json:"is_owner"`
-	RoomID               string   `json:"room_id,omitempty"`
-	EquipmentCount       int      `json:"equipment_count"`
-	PendingChecks        int      `json:"pending_checks"`
-	UpcomingSessions     int      `json:"upcoming_sessions"`
+	UserID                     string         `json:"user_id"`
+	DisplayName                string         `json:"display_name"`
+	Email                      string         `json:"email,omitempty"`
+	PhoneNumber                string         `json:"phone_number,omitempty"`
+	AvatarAssetID              string         `json:"avatar_asset_id,omitempty"`
+	PreferredGymName           string         `json:"preferred_gym_name,omitempty"`
+	PreferredGymAddress        string         `json:"preferred_gym_address,omitempty"`
+	GymType                    string         `json:"gym_type,omitempty"`
+	GymNotes                   string         `json:"gym_notes,omitempty"`
+	GymMedia                   []GymMediaItem `json:"gym_media,omitempty"`
+	OptOutEmail                bool           `json:"opt_out_email"`
+	OptOutSMS                  bool           `json:"opt_out_sms"`
+	OptOutChat                 bool           `json:"opt_out_chat"`
+	ChatMirrorEmail            bool           `json:"chat_mirror_email"`
+	ChatMirrorSMS              bool           `json:"chat_mirror_sms"`
+	Unlinked                   bool           `json:"unlinked"`
+	TrainerID                  string         `json:"trainer_id"`
+	TrainerName                string         `json:"trainer_name"`
+	SharedWithTrainerIDs       []string       `json:"shared_with_trainer_ids,omitempty"`
+	StatusBadge                string         `json:"status_badge"`
+	StatusNote                 string         `json:"status_note"`
+	Goals                      string         `json:"goals,omitempty"`
+	HealthConcerns             string         `json:"health_concerns,omitempty"`
+	HealthDisclaimerAcceptedAt *time.Time     `json:"health_disclaimer_accepted_at,omitempty"`
+	OnboardingCompletedAt      *time.Time     `json:"onboarding_completed_at,omitempty"`
+	AIAutoReply                bool           `json:"ai_auto_reply"`
+	CanAccess                  bool           `json:"can_access"`
+	IsOwner                    bool           `json:"is_owner"`
+	RoomID                     string         `json:"room_id,omitempty"`
+	EquipmentCount             int            `json:"equipment_count"`
+	PendingChecks              int            `json:"pending_checks"`
+	UpcomingSessions           int            `json:"upcoming_sessions"`
 }
 
 // ClientGroup represents either a trainer-created manual group or an automatic gym-based group.
