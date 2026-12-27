@@ -779,12 +779,18 @@
   }
   .workspace-grid {
     display: grid;
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 1rem;
     align-items: start;
+    min-width: 0;
+    max-width: 100%;
   }
   .workspace-grid.with-left-profile {
     grid-template-columns: 295px minmax(0, 1fr);
+  }
+  .main-col {
+    min-width: 0;
+    max-width: 100%;
   }
   .profile-col {
     position: sticky;
@@ -897,7 +903,7 @@
   }
   @media (max-width: 960px) {
     .workspace-grid.with-left-profile {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
     .profile-col {
       position: static;
