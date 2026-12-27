@@ -402,6 +402,11 @@
 	async function handlePasswordVerify(event: SubmitEvent) {
 		event.preventDefault();
 		if (busy) return;
+		const cleanCode = verifCode.replace(/\D/g, '');
+		if (!verifToken.trim() && !/^\d{6}$/.test(cleanCode)) {
+			errorMsg = 'Please enter the 6-digit verification code from your email.';
+			return;
+		}
 		if (password.length < 10) {
 			errorMsg = 'Password must be at least 10 characters.';
 			return;
@@ -419,7 +424,7 @@
 				body: JSON.stringify({
 					email: email.trim(),
 					token: verifToken.trim(),
-					code: verifToken ? '' : verifCode.trim(),
+					code: verifToken.trim() ? '' : cleanCode,
 					password,
 					display_name: displayName.trim(),
 					next: resolvedNextPath
@@ -465,6 +470,11 @@
 	async function handlePasswordReset(event: SubmitEvent) {
 		event.preventDefault();
 		if (busy) return;
+		const cleanCode = verifCode.replace(/\D/g, '');
+		if (!verifToken.trim() && !/^\d{6}$/.test(cleanCode)) {
+			errorMsg = 'Please enter the 6-digit verification code from your email.';
+			return;
+		}
 		if (password.length < 10) {
 			errorMsg = 'Password must be at least 10 characters.';
 			return;
@@ -482,7 +492,7 @@
 				body: JSON.stringify({
 					email: email.trim(),
 					token: verifToken.trim(),
-					code: verifToken ? '' : verifCode.trim(),
+					code: verifToken.trim() ? '' : cleanCode,
 					password,
 					next: resolvedNextPath
 				})
@@ -700,8 +710,7 @@
 									class="mwap-input pw-code-input"
 									inputmode="numeric"
 									autocomplete="one-time-code"
-									maxlength="6"
-									pattern="[0-9]{6}"
+									maxlength="12"
 									placeholder="123456"
 									required
 									bind:value={verifCode}
@@ -788,8 +797,7 @@
 									class="mwap-input pw-code-input"
 									inputmode="numeric"
 									autocomplete="one-time-code"
-									maxlength="6"
-									pattern="[0-9]{6}"
+									maxlength="12"
 									placeholder="123456"
 									required
 									bind:value={verifCode}
