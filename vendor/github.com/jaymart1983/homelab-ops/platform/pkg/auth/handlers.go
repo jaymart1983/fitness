@@ -422,9 +422,12 @@ func (s *Service) resolveOrBindUser(ctx context.Context, claims *OIDCClaims) (*U
 		return s.store.UpsertUser(ctx, u)
 	}
 
-	// 2. First login for this sub: verify allowlist.
+	// 2. First login for this sub: verify allowlist unless opt-in public signup is enabled
+	//    for a Google-verified email address.
 	if !s.cfg.IsAllowedEmail(claims.Email) {
-		return nil, ErrEmailDenied
+		if !s.cfg.AllowPublicSignup || !claims.EmailVerified {
+			return nil, ErrEmailDenied
+		}
 	}
 
 	// 3. Link an existing pre-provisioned user row by email, preserving any admin-assigned role.
@@ -705,12 +708,13 @@ func (s *Service) HandleSSOHandoff(w http.ResponseWriter, r *http.Request) {
 func (s *Service) HandleAuthConfig(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"app_slug":           s.cfg.AppSlug,
-		"app_name":           s.cfg.AppName,
-		"dev_login":          s.cfg.DevLogin,
-		"turnstile_enabled":  s.cfg.TurnstileEnabled(),
-		"turnstile_site_key": s.cfg.TurnstileSiteKey,
-		"sso_enabled":        s.ssoSigner != nil,
+		"app_slug":              s.cfg.AppSlug,
+		"app_name":              s.cfg.AppName,
+		"dev_login":             s.cfg.DevLogin,
+		"turnstile_enabled":     s.cfg.TurnstileEnabled(),
+		"turnstile_site_key":    s.cfg.TurnstileSiteKey,
+		"sso_enabled":           s.ssoSigner != nil,
+		"public_signup_enabled": s.cfg.AllowPublicSignup,
 	})
 }
 
@@ -719,28 +723,30 @@ func (s *Service) HandleMe(w http.ResponseWriter, r *http.Request) {
 	u, err := s.AuthenticateRequest(r)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"authenticated":      false,
-			"app_slug":           s.cfg.AppSlug,
-			"app_name":           s.cfg.AppName,
-			"dev_login":          s.cfg.DevLogin,
-			"turnstile_enabled":  s.cfg.TurnstileEnabled(),
-			"turnstile_site_key": s.cfg.TurnstileSiteKey,
-			"sso_enabled":        s.ssoSigner != nil,
+			"authenticated":         false,
+			"app_slug":              s.cfg.AppSlug,
+			"app_name":              s.cfg.AppName,
+			"dev_login":             s.cfg.DevLogin,
+			"turnstile_enabled":     s.cfg.TurnstileEnabled(),
+			"turnstile_site_key":    s.cfg.TurnstileSiteKey,
+			"sso_enabled":           s.ssoSigner != nil,
+			"public_signup_enabled": s.cfg.AllowPublicSignup,
 		})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"authenticated":      true,
-		"app_slug":           s.cfg.AppSlug,
-		"app_name":           s.cfg.AppName,
-		"dev_login":          s.cfg.DevLogin,
-		"turnstile_enabled":  s.cfg.TurnstileEnabled(),
-		"turnstile_site_key": s.cfg.TurnstileSiteKey,
-		"sso_enabled":        s.ssoSigner != nil,
-		"sso_apps":           s.cfg.SSOApps,
-		"sso_targets":        s.cfg.SSOAllowedTargets,
-		"profile_fields":     s.cfg.ProfileFields,
-		"user":               filterUserProfile(u, s.cfg.ProfileFields),
+		"authenticated":         true,
+		"app_slug":              s.cfg.AppSlug,
+		"app_name":              s.cfg.AppName,
+		"dev_login":             s.cfg.DevLogin,
+		"turnstile_enabled":     s.cfg.TurnstileEnabled(),
+		"turnstile_site_key":    s.cfg.TurnstileSiteKey,
+		"sso_enabled":           s.ssoSigner != nil,
+		"public_signup_enabled": s.cfg.AllowPublicSignup,
+		"sso_apps":              s.cfg.SSOApps,
+		"sso_targets":           s.cfg.SSOAllowedTargets,
+		"profile_fields":        s.cfg.ProfileFields,
+		"user":                  filterUserProfile(u, s.cfg.ProfileFields),
 	})
 }
 

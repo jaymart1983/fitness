@@ -43,6 +43,10 @@ Add these Authorized Redirect URIs to the shared **Google OAuth 2.0 Web Client**
   - `https://fitness.example.com/auth/google/callback`
   - `https://fitness.example.com/api/comms/gmail/callback` *(for optional Trainer "Connect Gmail")*
   - `https://fitness-preview.example.com/auth/google/callback`
+- **Open Self-Registration Prerequisite (`FITNESS_AUTH_ALLOW_PUBLIC_SIGNUP=true`):**
+  - The Google Cloud **OAuth Consent Screen** MUST be **Published ("In Production")** so non-Test-User Gmail accounts can sign in and self-register.
+  - Both `FITNESS_TURNSTILE_SITE_KEY` and `FITNESS_TURNSTILE_SECRET_KEY` are **required** when `FITNESS_AUTH_ALLOW_PUBLIC_SIGNUP=true` (fail-closed startup guard).
+  - Self-registered Google-verified users are inserted into `auth.users` with canonical role `member` and automatically created in `fitness.profiles` as `client` (`unlinked = true`), appearing under **Unlinked Clients** for Trainers/Admins to claim.
 
 ---
 
@@ -62,8 +66,10 @@ FITNESS_APP_URL=https://fitness.example.com
 FITNESS_SESSION_SECRET=          # >= 32 random bytes
 HOMELAB_GOOGLE_CLIENT_ID=        # Google OIDC Client ID
 HOMELAB_GOOGLE_CLIENT_SECRET=    # Google OIDC Client Secret
-FITNESS_AUTH_ALLOWED_EMAILS=     # Comma-separated allowed user, trainer, and admin emails (e.g. user@example.com)
+FITNESS_AUTH_ALLOWED_EMAILS=     # Comma-separated allowed user, trainer, and admin emails (optional when FITNESS_AUTH_ALLOW_PUBLIC_SIGNUP=true and FITNESS_AUTH_ADMIN_EMAILS is set)
 FITNESS_AUTH_ADMIN_EMAILS=       # Comma-separated initial Administrator emails (grants Fitness admin role automatically on login)
+FITNESS_AUTH_ALLOW_PUBLIC_SIGNUP=false # Set to true (requires Turnstile keys + Google OAuth Consent Screen Published 'In Production') to allow any verified Google account to self-register as an unlinked Fitness client
+FITNESS_AUTH_DEFAULT_ROLE=member # Canonical auth.users base role (must remain 'member'; Fitness profiles default non-admins to 'client')
 FITNESS_ADMIN_EMAILS=            # Optional additional comma-separated Fitness Administrator emails (same auto-promotion)
 FITNESS_AUTH_SSO_TRUSTED_ISSUERS= # Optional comma-separated trusted Ed25519 SSO issuer origins for /auth/sso/handoff
 FITNESS_AUTH_SSO_ALLOWED_TARGETS= # Optional comma-separated peer app origins for admin-only App Switcher SSO launch
