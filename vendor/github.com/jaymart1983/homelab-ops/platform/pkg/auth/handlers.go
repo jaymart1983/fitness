@@ -24,9 +24,12 @@ type Service struct {
 	ssoSigner        *SSOSigner
 	ssoVerifier      *SSOVerifier
 	disableJWKSRoute bool
-	turnstile        TurnstileVerifier
-	startLimiter     *security.IPRateLimiter
-	bootstrapMu      sync.Mutex
+	turnstile            TurnstileVerifier
+	startLimiter         *security.IPRateLimiter
+	passwordIPLimiter    *security.IPRateLimiter
+	passwordEmailLimiter *security.IPRateLimiter
+	emailSender          EmailSender
+	bootstrapMu          sync.Mutex
 }
 
 // NewService constructs an auth Service. If verifier is nil, GoogleOIDCVerifier is used.
@@ -53,6 +56,8 @@ func NewService(cfg *config.Config, store Store, verifier OIDCVerifier) *Service
 	}
 	if cfg.AuthStartRateLimit > 0 {
 		svc.startLimiter = security.NewIPRateLimiter(cfg.AuthStartRateLimit, time.Minute)
+		svc.passwordIPLimiter = security.NewIPRateLimiter(cfg.AuthStartRateLimit, time.Minute)
+		svc.passwordEmailLimiter = security.NewIPRateLimiter(10, time.Minute)
 	}
 	return svc
 }
@@ -100,6 +105,11 @@ func (s *Service) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /auth/sso/handoff", s.HandleSSOHandoff)
 	mux.HandleFunc("POST /auth/sso/handoff", s.HandleSSOHandoff)
 	mux.HandleFunc("GET /auth/config", s.HandleAuthConfig)
+	mux.HandleFunc("POST /auth/password/register", s.HandlePasswordRegister)
+	mux.HandleFunc("POST /auth/password/verify", s.HandlePasswordVerify)
+	mux.HandleFunc("POST /auth/password/login", s.HandlePasswordLogin)
+	mux.HandleFunc("POST /auth/password/forgot", s.HandlePasswordForgot)
+	mux.HandleFunc("POST /auth/password/reset", s.HandlePasswordReset)
 	mux.HandleFunc("POST /auth/logout", s.HandleLogout)
 	mux.HandleFunc("POST /auth/logout-all", s.RequireAuth(http.HandlerFunc(s.HandleLogoutAll)).ServeHTTP)
 	mux.HandleFunc("GET /api/me", s.HandleMe)
@@ -715,6 +725,7 @@ func (s *Service) HandleAuthConfig(w http.ResponseWriter, _ *http.Request) {
 		"turnstile_site_key":    s.cfg.TurnstileSiteKey,
 		"sso_enabled":           s.ssoSigner != nil,
 		"public_signup_enabled": s.cfg.AllowPublicSignup,
+		"password_auth_enabled": s.cfg.PasswordAuthEnabled,
 	})
 }
 
@@ -731,6 +742,7 @@ func (s *Service) HandleMe(w http.ResponseWriter, r *http.Request) {
 			"turnstile_site_key":    s.cfg.TurnstileSiteKey,
 			"sso_enabled":           s.ssoSigner != nil,
 			"public_signup_enabled": s.cfg.AllowPublicSignup,
+			"password_auth_enabled": s.cfg.PasswordAuthEnabled,
 		})
 		return
 	}
@@ -743,6 +755,7 @@ func (s *Service) HandleMe(w http.ResponseWriter, r *http.Request) {
 		"turnstile_site_key":    s.cfg.TurnstileSiteKey,
 		"sso_enabled":           s.ssoSigner != nil,
 		"public_signup_enabled": s.cfg.AllowPublicSignup,
+		"password_auth_enabled": s.cfg.PasswordAuthEnabled,
 		"sso_apps":              s.cfg.SSOApps,
 		"sso_targets":           s.cfg.SSOAllowedTargets,
 		"profile_fields":        s.cfg.ProfileFields,
