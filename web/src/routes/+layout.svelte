@@ -414,7 +414,6 @@
   <SignInCard
     appName="Fitness"
     logoSrc="/logo.svg"
-    tagline="Sign in with your allowlisted Google account."
     nextPath={$page.url.pathname + $page.url.search}
     onDevSignedIn={() => void scopeStore.refresh()}
   />

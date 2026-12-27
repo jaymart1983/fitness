@@ -25,18 +25,23 @@
 		error?: string;
 		devLogin?: boolean;
 		turnstileSiteKey?: string;
+		publicSignup?: boolean;
 		autoFetchAuthConfig?: boolean;
 		onDevSignedIn?: () => void;
 	}
 
+	const DEFAULT_ALLOWLIST_TAGLINE = 'Sign in with your allowlisted Google account to continue.';
+	const DEFAULT_PUBLIC_SIGNUP_TAGLINE = 'Sign in or register with your Google account to get started.';
+
 	let {
 		appName,
-		tagline = 'Sign in with your allowlisted Google account to continue.',
+		tagline = DEFAULT_ALLOWLIST_TAGLINE,
 		logoSrc = '/logo.svg',
 		nextPath = '/',
 		error = '',
 		devLogin = false,
 		turnstileSiteKey,
+		publicSignup,
 		autoFetchAuthConfig = true,
 		onDevSignedIn
 	}: Props = $props();
@@ -61,6 +66,7 @@
 	let rawUrlAuthError = $state('');
 	let urlAuthError = $state('');
 	let fetchedSiteKey = $state('');
+	let fetchedPublicSignup = $state(false);
 	let turnstileToken = $state('');
 	let turnstileError = $state('');
 	let turnstileLoading = $state(false);
@@ -77,6 +83,15 @@
 	const effectiveSiteKey = $derived(
 		turnstileSiteKey !== undefined ? turnstileSiteKey.trim() : fetchedSiteKey.trim()
 	);
+	const publicSignupEnabled = $derived(
+		publicSignup !== undefined ? Boolean(publicSignup) : fetchedPublicSignup
+	);
+	const effectiveTagline = $derived(
+		publicSignupEnabled && (!tagline || tagline === DEFAULT_ALLOWLIST_TAGLINE)
+			? DEFAULT_PUBLIC_SIGNUP_TAGLINE
+			: tagline
+	);
+	const buttonLabel = $derived(publicSignupEnabled ? 'Continue with Google' : 'Sign in with Google');
 	const turnstileRequired = $derived(effectiveSiteKey.length > 0);
 	const resolvedNextPath = $derived(resolveSignInNextPath(nextPath));
 	const startHref = $derived(buildGoogleStartHref(resolvedNextPath));
@@ -149,14 +164,18 @@
 	}
 
 	$effect(() => {
-		if (turnstileSiteKey !== undefined || !autoFetchAuthConfig || typeof window === 'undefined') {
+		if ((turnstileSiteKey !== undefined && publicSignup !== undefined) || !autoFetchAuthConfig || typeof window === 'undefined') {
 			return;
 		}
 		let cancelled = false;
 		apiFetch<AuthConfigResponse>('/auth/config')
 			.then((cfg) => {
-				if (!cancelled && cfg.turnstile_enabled && cfg.turnstile_site_key) {
+				if (cancelled) return;
+				if (turnstileSiteKey === undefined && cfg.turnstile_enabled && cfg.turnstile_site_key) {
 					fetchedSiteKey = cfg.turnstile_site_key;
+				}
+				if (publicSignup === undefined && typeof cfg.public_signup_enabled === 'boolean') {
+					fetchedPublicSignup = cfg.public_signup_enabled;
 				}
 			})
 			.catch(() => {
@@ -257,8 +276,8 @@
 				<img src={logoSrc} alt="" width="48" height="48" class="signin-logo" />
 			{/if}
 			<h1 id="mwap-signin-title" class="signin-title">{appName}</h1>
-			{#if tagline}
-				<p class="signin-tagline">{tagline}</p>
+			{#if effectiveTagline}
+				<p class="signin-tagline">{effectiveTagline}</p>
 			{/if}
 		</header>
 
@@ -298,7 +317,7 @@
 								<path fill="#EA4335" d="M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0A8.997 8.997 0 0 0 .957 4.958L3.964 7.29C4.672 5.163 6.656 3.58 9 3.58Z" />
 							</svg>
 						</span>
-						<span>Sign in with Google</span>
+						<span>{buttonLabel}</span>
 					</button>
 				</form>
 			{:else}
@@ -311,8 +330,12 @@
 							<path fill="#EA4335" d="M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0A8.997 8.997 0 0 0 .957 4.958L3.964 7.29C4.672 5.163 6.656 3.58 9 3.58Z" />
 						</svg>
 					</span>
-					<span>Sign in with Google</span>
+					<span>{buttonLabel}</span>
 				</a>
+			{/if}
+
+			{#if publicSignupEnabled}
+				<p class="signin-signup-note">New here? Signing in with Google automatically creates your account.</p>
 			{/if}
 
 			{#if devLogin}
@@ -416,5 +439,11 @@
 	.signin-dev {
 		box-sizing: border-box;
 		width: 100%;
+	}
+	.signin-signup-note {
+		margin: 0;
+		text-align: center;
+		font-size: var(--text-xs);
+		color: var(--text-muted);
 	}
 </style>

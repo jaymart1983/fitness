@@ -93,6 +93,7 @@ export interface AuthConfigResponse {
 	turnstile_enabled: boolean;
 	turnstile_site_key: string;
 	sso_enabled: boolean;
+	public_signup_enabled?: boolean;
 }
 
 export interface MeResponse {
@@ -103,6 +104,7 @@ export interface MeResponse {
 	turnstile_enabled?: boolean;
 	turnstile_site_key?: string;
 	sso_enabled?: boolean;
+	public_signup_enabled?: boolean;
 	sso_apps?: SSOApp[];
 	sso_targets?: string[];
 	profile_fields?: ProfileFields;
