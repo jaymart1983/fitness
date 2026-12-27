@@ -28,8 +28,8 @@
 | `/program` | Reverse-chronological training program timeline, client goals, and recurring session rules |
 | `/schedule` | Monthly calendar & list schedule, **Trainer In-Person Training Mode** (on-the-fly add/remove & set logging), client flexible exercise add & skip-with-reason, GPS gym check-in, and AI self-scheduled workouts |
 | `/workouts` | Global/private Workout Library + **Multi-Clip Video Studio** (record/import clips, stitch, trim, timed text overlays, voiceover, export) |
-| `/equipment` | **Client "My Gym" Workspace** (Commercial/Home toggle, address/GPS, catalog equipment picker + custom items, uploaded/recorded gym photos & walkthrough videos, optional AI scanner) & Trainer/Admin Global/Override Equipment Catalog |
-| `/account` | Personal profile, preferred gym, notification inbox, messaging opt-outs, security login history, and connected Gmail |
+| `/equipment` | **Client "My Gym" Workspace** (Commercial/Home toggle, **Local Gym Search autocomplete**, address/GPS, catalog equipment picker + custom items, uploaded/recorded gym photos & walkthrough videos, optional AI scanner) & Trainer/Admin Global/Override Equipment Catalog |
+| `/account` | Single-source-of-truth Personal Profile (display name, phone, address, about me, selectable/auto-detected timezone), notification inbox, Messaging & Notification Preferences (channel opt-outs & chat mirroring), security login history, and connected Gmail |
 | `/admin` | **Administrator Console** (admin-only nav item): view Trainer & Client directories, provision Trainer/Client/Support accounts, and manage trainer-client assignments |
 | `/settings` | Connected AI & MCP Clients, Personal Access Tokens (`fitness_pat_*`) |
 

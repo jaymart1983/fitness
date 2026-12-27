@@ -2,8 +2,11 @@ package domain
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/jaymart1983/homelab-ops/platform/pkg/auth"
 	"github.com/jaymart1983/homelab-ops/platform/pkg/config"
@@ -100,10 +103,67 @@ func (s *Service) WrapAuthHandler(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 
+		case "/api/me/profile":
+			if r.Method == http.MethodPatch {
+				rec := newResponseBuffer()
+				next.ServeHTTP(rec, r)
+				copyHeaders(w.Header(), rec.header)
+				if rec.status == http.StatusOK {
+					var payload struct {
+						User *auth.User `json:"user"`
+					}
+					if json.Unmarshal(rec.body.Bytes(), &payload) == nil && payload.User != nil && payload.User.ID != "" {
+						s.syncFromPlatformProfile(r.Context(), r, payload.User)
+					}
+				}
+				w.WriteHeader(rec.status)
+				_, _ = w.Write(rec.body.Bytes())
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+
 		default:
 			next.ServeHTTP(w, r)
 		}
 	})
+}
+
+// syncFromPlatformProfile keeps fitness.profiles (and Postgres persistence) synchronized
+// whenever a user updates their single-source-of-truth profile via PATCH /api/me/profile.
+func (s *Service) syncFromPlatformProfile(ctx context.Context, r *http.Request, u *auth.User) {
+	if u == nil || strings.TrimSpace(u.ID) == "" {
+		return
+	}
+	s.ensureProfileWithRequest(u, r)
+
+	s.mu.Lock()
+	p, ok := s.profiles[u.ID]
+	if !ok {
+		s.mu.Unlock()
+		return
+	}
+	if name := strings.TrimSpace(u.DisplayName); name != "" {
+		p.DisplayName = name
+	}
+	if email := strings.ToLower(strings.TrimSpace(u.Email)); email != "" {
+		p.Email = email
+	}
+	p.PhoneNumber = strings.TrimSpace(u.Profile.Phone)
+	p.Address = strings.TrimSpace(u.Profile.Address)
+
+	if autoAssigned := s.autoAssignByPhoneLocked(p); autoAssigned && p.TrainerID != "" {
+		s.transferIntakeThreadsLocked(p.UserID, p.TrainerID)
+	}
+	s.refreshOnboardingCompletedLocked(p)
+	p.UpdatedAt = time.Now().UTC()
+	s.mu.Unlock()
+
+	if s.deps.DB != nil {
+		if err := s.flushAllToDB(ctx); err != nil && s.deps.Logger != nil {
+			s.deps.Logger.Error("fitness.persistence.platform_profile_sync_failed", "user_id", u.ID, "err", err)
+		}
+	}
 }
 
 type responseBuffer struct {

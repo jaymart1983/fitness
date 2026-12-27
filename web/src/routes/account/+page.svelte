@@ -10,25 +10,14 @@
     type TrainerNotification
   } from '$lib/fitness/scope.svelte.js';
 
-  let displayName = $state('');
-  let email = $state('');
-  let address = $state('');
-  let phoneNumber = $state('');
-  let avatarAssetId = $state('');
-  let preferredGymName = $state('');
-  let preferredGymAddress = $state('');
-  let preferredGymLat = $state<number | null>(null);
-  let preferredGymLng = $state<number | null>(null);
   let optOutEmail = $state(false);
   let optOutSms = $state(false);
   let optOutChat = $state(false);
   let chatMirrorEmail = $state(false);
   let chatMirrorSms = $state(false);
-  let goals = $state('');
 
   let logins = $state<LoginHistoryEntry[]>([]);
   let saving = $state(false);
-  let locatingGym = $state(false);
   let saveMessage = $state('');
   let saveError = $state('');
 
@@ -39,21 +28,11 @@
         apiFetch<{ logins: LoginHistoryEntry[] }>('/api/fitness/account/logins')
       ]);
       const a = acctRes.account;
-      displayName = a.display_name || '';
-      email = a.email || '';
-      address = a.address || '';
-      phoneNumber = a.phone_number || '';
-      avatarAssetId = a.avatar_asset_id || '';
-      preferredGymName = a.preferred_gym_name || '';
-      preferredGymAddress = a.preferred_gym_address || '';
-      preferredGymLat = a.preferred_gym_lat ?? null;
-      preferredGymLng = a.preferred_gym_lng ?? null;
       optOutEmail = Boolean(a.opt_out_email);
       optOutSms = Boolean(a.opt_out_sms);
       optOutChat = Boolean(a.opt_out_chat);
       chatMirrorEmail = Boolean(a.chat_mirror_email);
       chatMirrorSms = Boolean(a.chat_mirror_sms);
-      goals = a.goals || '';
       logins = loginRes.logins ?? [];
     } catch (err) {
       saveError = err instanceof Error ? err.message : 'Failed to load account';
@@ -61,93 +40,32 @@
   }
 
   async function handlePlatformProfileUpdated(u: SessionUser) {
+    // PATCH /api/me/profile is the single source of truth and syncs display_name,
+    // phone, and address directly into fitness.profiles on the server.
     scopeStore.updateAuthUser(u);
-    const nextName = (u.display_name || displayName).trim();
-    const nextPhone = u.profile?.phone ?? phoneNumber;
-    const nextAddr = u.profile?.address ?? address;
-    displayName = nextName;
-    phoneNumber = nextPhone;
-    address = nextAddr;
-    try {
-      await apiFetch('/api/fitness/account', {
-        method: 'PUT',
-        body: JSON.stringify({
-          display_name: nextName,
-          email: (u.email || email).trim(),
-          address: nextAddr.trim(),
-          phone_number: nextPhone.trim(),
-          avatar_asset_id: avatarAssetId,
-          preferred_gym_name: preferredGymName.trim(),
-          preferred_gym_address: preferredGymAddress.trim(),
-          preferred_gym_lat: preferredGymLat,
-          preferred_gym_lng: preferredGymLng,
-          opt_out_email: optOutEmail,
-          opt_out_sms: optOutSms,
-          opt_out_chat: optOutChat,
-          chat_mirror_email: chatMirrorEmail,
-          chat_mirror_sms: chatMirrorSms,
-          goals: goals.trim()
-        })
-      });
-      await scopeStore.refresh();
-    } catch {
-      // Platform profile save succeeded; Fitness metadata sync is best-effort.
-    }
+    await scopeStore.refresh();
   }
 
-  function captureGymCoordinates() {
-    if (!('geolocation' in navigator)) {
-      saveError = 'Geolocation is not supported in this browser.';
-      return;
-    }
-    locatingGym = true;
-    saveError = '';
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        preferredGymLat = Number(pos.coords.latitude.toFixed(6));
-        preferredGymLng = Number(pos.coords.longitude.toFixed(6));
-        locatingGym = false;
-      },
-      (err) => {
-        saveError = err.message || 'Unable to read current coordinates.';
-        locatingGym = false;
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
-  }
-
-  async function saveAccount(e: SubmitEvent) {
+  async function saveMessagingPreferences(e: SubmitEvent) {
     e.preventDefault();
     saving = true;
     saveMessage = '';
     saveError = '';
     try {
-      const res = await apiFetch<{ account: FitnessProfile; auto_assigned?: boolean }>('/api/fitness/account', {
+      await apiFetch<{ account: FitnessProfile }>('/api/fitness/account', {
         method: 'PUT',
         body: JSON.stringify({
-          display_name: displayName.trim(),
-          email: email.trim(),
-          address: address.trim(),
-          phone_number: phoneNumber.trim(),
-          avatar_asset_id: avatarAssetId,
-          preferred_gym_name: preferredGymName.trim(),
-          preferred_gym_address: preferredGymAddress.trim(),
-          preferred_gym_lat: preferredGymLat,
-          preferred_gym_lng: preferredGymLng,
           opt_out_email: optOutEmail,
           opt_out_sms: optOutSms,
           opt_out_chat: optOutChat,
           chat_mirror_email: chatMirrorEmail,
-          chat_mirror_sms: chatMirrorSms,
-          goals: goals.trim()
+          chat_mirror_sms: chatMirrorSms
         })
       });
       await scopeStore.refresh();
-      saveMessage = res.auto_assigned
-        ? 'Account saved — matched your trainer invite and linked automatically!'
-        : 'Account preferences saved.';
+      saveMessage = 'Messaging preferences saved.';
     } catch (err) {
-      saveError = err instanceof Error ? err.message : 'Failed to save account';
+      saveError = err instanceof Error ? err.message : 'Failed to save messaging preferences';
     } finally {
       saving = false;
     }
@@ -170,12 +88,15 @@
   });
 </script>
 
-<div class="stack">
+<div class="stack account-page">
   <section class="mwap-card row" style="justify-content:space-between;">
     <h1 style="margin:0;">Account &amp; Notifications</h1>
+    {#if !scopeStore.isTrainer && !scopeStore.isSupport}
+      <a href="/equipment" class="mwap-btn">Open My Gym</a>
+    {/if}
   </section>
 
-  <!-- Standardized @mwap/ui Profile, Avatar Crop + 28 Preset Icons, and Account/Sessions (#profile, #account) -->
+  <!-- Single source of truth: Profile, Avatar Crop + 28 Preset Icons, Timezone, and Account/Sessions (#profile, #account) -->
   <ProfileSettingsPanel
     user={scopeStore.authUser}
     me={scopeStore.meResponse}
@@ -206,50 +127,9 @@
     {/if}
   </section>
 
-  <!-- Fitness Gym Preferences & Messaging Opt-Outs -->
-  <form class="mwap-card stack" onsubmit={saveAccount}>
-    <h2 style="margin:0;">Gym &amp; Messaging Preferences</h2>
-
-    <div class="grid-2">
-      <label class="field stack">
-        <span>Full Name</span>
-        <input class="mwap-input" bind:value={displayName} required />
-      </label>
-      <label class="field stack">
-        <span>Email</span>
-        <input type="email" class="mwap-input" bind:value={email} required />
-      </label>
-      <label class="field stack">
-        <span>Phone Number</span>
-        <input type="tel" class="mwap-input" placeholder="+1 (555) 555-0100" bind:value={phoneNumber} />
-      </label>
-      <label class="field stack">
-        <span>Home / Mailing Address</span>
-        <input class="mwap-input" placeholder="123 Main St, City, ST" bind:value={address} />
-      </label>
-    </div>
-
-    <div class="sub-panel stack">
-      <h3 style="margin:0;">Preferred Gym</h3>
-      <div class="grid-2">
-        <label class="field stack">
-          <span>Gym Name</span>
-          <input class="mwap-input" placeholder="e.g. Metro Athletics" bind:value={preferredGymName} />
-        </label>
-        <label class="field stack">
-          <span>Gym Address</span>
-          <input class="mwap-input" placeholder="500 Market St, Suite 100" bind:value={preferredGymAddress} />
-        </label>
-      </div>
-      <div class="row">
-        <button type="button" class="mwap-btn" disabled={locatingGym} onclick={captureGymCoordinates}>
-          {locatingGym ? 'Capturing GPS…' : 'Pin Current GPS Coordinates'}
-        </button>
-        {#if preferredGymLat !== null && preferredGymLng !== null}
-          <span class="pill">GPS: {preferredGymLat}, {preferredGymLng}</span>
-        {/if}
-      </div>
-    </div>
+  <!-- Messaging & Notification Preferences (Separated cleanly from Profile and My Gym) -->
+  <form class="mwap-card stack" onsubmit={saveMessagingPreferences}>
+    <h2 style="margin:0;">Messaging &amp; Notification Preferences</h2>
 
     <div class="sub-panel stack">
       <h3 style="margin:0;">Channel Opt-Outs &amp; Chat Mirroring</h3>
@@ -289,7 +169,7 @@
 
     <div class="row">
       <button type="submit" class="mwap-btn mwap-btn-primary" disabled={saving}>
-        {saving ? 'Saving…' : 'Save Account Changes'}
+        {saving ? 'Saving…' : 'Save Messaging Preferences'}
       </button>
       {#if saveMessage}
         <span class="pill">{saveMessage}</span>
@@ -340,16 +220,20 @@
 </div>
 
 <style>
-  .field {
-    gap: 0.3rem;
-    font-size: 0.9rem;
-    font-weight: 500;
+  .account-page {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: clip;
+    box-sizing: border-box;
   }
   .sub-panel {
     padding: 0.85rem;
     border-radius: var(--r-md);
     background: var(--surface-2);
     border: 1px solid var(--border-subtle);
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
   }
   .toggle-row {
     display: flex;
@@ -363,6 +247,9 @@
     flex-direction: column;
     align-items: flex-start;
     gap: 0.2rem;
+    width: 100%;
+    max-width: 100%;
+    box-sizing: border-box;
     padding: 0.65rem 0.8rem;
     border-radius: var(--r-md);
     border: 1px solid var(--border-subtle);
@@ -375,6 +262,7 @@
     border-color: var(--accent);
   }
   .table-wrap {
+    max-width: 100%;
     overflow-x: auto;
   }
   .logins-table {

@@ -63,6 +63,13 @@
     created_at: string;
   }
 
+  interface GymSearchResult {
+    name: string;
+    address: string;
+    lat: number;
+    lng: number;
+  }
+
   interface ReviewDraft {
     name: string;
     category: string;
@@ -104,6 +111,14 @@
   let gymMedia = $state<GymMediaItem[]>([]);
   let savingGym = $state(false);
   let locatingGym = $state(false);
+
+  // Local Gym Search Autocomplete (OpenStreetMap Nominatim via /api/fitness/gyms/search)
+  let gymSearchQuery = $state('');
+  let gymSearchResults = $state<GymSearchResult[]>([]);
+  let gymSearchLoading = $state(false);
+  let gymSearchOpen = $state(false);
+  let gymSearchHint = $state('');
+  let gymSearchTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Client My Gym media uploader (uses reusable MediaAttachmentInput — zero raw asset IDs)
   let newGymPhotoAssetId = $state('');
@@ -227,6 +242,75 @@
     } finally {
       savingGym = false;
     }
+  }
+
+  function handleGymSearchInput() {
+    if (gymSearchTimer) {
+      clearTimeout(gymSearchTimer);
+      gymSearchTimer = null;
+    }
+    const q = gymSearchQuery.trim();
+    if (q.length < 2) {
+      gymSearchResults = [];
+      gymSearchOpen = false;
+      gymSearchLoading = false;
+      gymSearchHint = '';
+      return;
+    }
+    gymSearchLoading = true;
+    gymSearchHint = '';
+    gymSearchTimer = setTimeout(() => {
+      void runLocalGymSearch(q);
+    }, 350);
+  }
+
+  async function runLocalGymSearch(q: string) {
+    gymSearchLoading = true;
+    gymSearchHint = '';
+    try {
+      const params = new URLSearchParams({ q });
+      const nearAddr = (scopeStore.me?.address || scopeStore.authUser?.profile?.address || '').trim();
+      if (nearAddr) {
+        params.set('near', nearAddr);
+      }
+      if (typeof gymLat === 'number' && typeof gymLng === 'number') {
+        params.set('lat', String(gymLat));
+        params.set('lng', String(gymLng));
+      }
+      const res = await apiFetch<{
+        results: GymSearchResult[];
+        degraded?: boolean;
+        message?: string;
+      }>(`/api/fitness/gyms/search?${params.toString()}`);
+      gymSearchResults = res.results ?? [];
+      gymSearchOpen = true;
+      if (res.degraded && res.message) {
+        gymSearchHint = res.message;
+      } else if (gymSearchResults.length === 0) {
+        gymSearchHint = 'No matching gyms found — enter your gym name and address below.';
+      }
+    } catch {
+      gymSearchResults = [];
+      gymSearchOpen = true;
+      gymSearchHint = 'Gym search is temporarily unavailable; enter your gym details manually below.';
+    } finally {
+      gymSearchLoading = false;
+    }
+  }
+
+  function selectGymSearchResult(item: GymSearchResult) {
+    if (!gymType) {
+      gymType = 'commercial';
+    }
+    gymName = item.name;
+    gymAddress = item.address;
+    gymLat = item.lat;
+    gymLng = item.lng;
+    gymSearchQuery = item.name;
+    gymSearchResults = [];
+    gymSearchOpen = false;
+    gymSearchHint = '';
+    statusMsg = `Selected ${item.name} — review or edit below, then click Save My Gym Details.`;
   }
 
   function captureGymGPS() {
@@ -1217,6 +1301,50 @@
           </button>
         </div>
 
+        {#if gymType !== 'home'}
+          <div class="gym-search-wrap stack" style="gap:0.35rem;">
+            <label class="field">
+              <span>Search Local Gyms</span>
+              <div class="gym-search-input-row">
+                <input
+                  type="search"
+                  class="mwap-input"
+                  style="flex:1;width:100%;"
+                  placeholder="Search by gym name (e.g. Planet Fitness, YMCA, Gold's Gym)…"
+                  bind:value={gymSearchQuery}
+                  oninput={handleGymSearchInput}
+                  onfocus={() => {
+                    if (gymSearchResults.length > 0 || gymSearchHint) gymSearchOpen = true;
+                  }}
+                  autocomplete="off"
+                />
+                {#if gymSearchLoading}
+                  <span class="muted" style="font-size:0.82rem;white-space:nowrap;">Searching…</span>
+                {/if}
+              </div>
+            </label>
+            {#if gymSearchOpen && (gymSearchResults.length > 0 || gymSearchHint)}
+              <div class="gym-search-dropdown" role="listbox" aria-label="Local gym search results">
+                {#each gymSearchResults as res (`${res.name}-${res.lat}-${res.lng}`)}
+                  <button
+                    type="button"
+                    class="gym-search-option"
+                    role="option"
+                    aria-selected="false"
+                    onclick={() => selectGymSearchResult(res)}
+                  >
+                    <strong>{res.name}</strong>
+                    <span class="muted">{res.address}</span>
+                  </button>
+                {/each}
+                {#if gymSearchHint}
+                  <div class="gym-search-empty muted">{gymSearchHint}</div>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {/if}
+
         <div class="grid-2">
           <label class="field">
             <span>Gym Name</span>
@@ -1603,6 +1731,55 @@
     gap: 0.45rem;
     min-height: 34px;
     padding: 0.25rem 0.65rem;
+    font-size: 0.85rem;
+  }
+  .gym-search-wrap {
+    position: relative;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .gym-search-input-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .gym-search-dropdown {
+    display: flex;
+    flex-direction: column;
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
+    background: var(--surface);
+    box-shadow: var(--shadow-md);
+    max-height: 260px;
+    overflow-y: auto;
+    z-index: 20;
+  }
+  .gym-search-option {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.15rem;
+    width: 100%;
+    padding: 0.6rem 0.8rem;
+    border: none;
+    border-bottom: 1px solid var(--border-subtle);
+    background: transparent;
+    color: var(--text);
+    text-align: left;
+    cursor: pointer;
+    box-sizing: border-box;
+  }
+  .gym-search-option:last-child {
+    border-bottom: none;
+  }
+  .gym-search-option:hover,
+  .gym-search-option:focus-visible {
+    background: var(--hover);
+  }
+  .gym-search-empty {
+    padding: 0.65rem 0.8rem;
     font-size: 0.85rem;
   }
 </style>

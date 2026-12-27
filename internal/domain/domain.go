@@ -32,8 +32,9 @@ import (
 // All Issue #1-#7 collections are pre-initialized here so feature files can
 // operate independently without editing domain.go.
 type Service struct {
-	deps   Dependencies
-	gemini *GeminiClient
+	deps      Dependencies
+	gemini    *GeminiClient
+	gymSearch *gymSearchService
 
 	mu   sync.RWMutex
 	dbMu sync.Mutex
@@ -87,6 +88,7 @@ func Register(mux *http.ServeMux, deps Dependencies) *Service {
 	svc := &Service{
 		deps:              deps,
 		gemini:            NewGeminiClient(apiKey, model),
+		gymSearch:         newGymSearchService(),
 		profiles:          make(map[string]*Profile),
 		groups:            make(map[string]*ClientGroup),
 		loginHistory:      make(map[string][]*LoginHistoryEntry),
@@ -134,6 +136,7 @@ func Register(mux *http.ServeMux, deps Dependencies) *Service {
 	svc.registerScheduleRoutes(apiMux)
 	svc.registerWorkListRoutes(apiMux)
 	svc.registerEquipmentRoutes(apiMux)
+	svc.registerGymSearchRoutes(apiMux)
 	svc.registerMessageRoutes(apiMux)
 	mux.Handle("/api/fitness/", svc.persistMiddleware(apiMux))
 
@@ -345,6 +348,8 @@ func (s *Service) ensureProfileWithRequest(u *auth.User, r *http.Request) *Profi
 		Email:             lowerEmail,
 		DisplayName:       name,
 		Role:              role,
+		Address:           strings.TrimSpace(u.Profile.Address),
+		PhoneNumber:       strings.TrimSpace(u.Profile.Phone),
 		TrainerID:         trainerID,
 		Unlinked:          unlinked,
 		StatusBadge:       statusBadge,
