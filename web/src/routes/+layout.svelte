@@ -30,9 +30,25 @@
     { href: '/admin', label: 'Admin', requiresCapability: 'admin.panel' }
   ];
 
-  const navItems = $derived(
-    allNavItems.filter((item) => !item.requiresCapability || scopeStore.hasCapability(item.requiresCapability))
-  );
+  const navItems = $derived.by(() => {
+    // Unlinked clients stay focused strictly on pre-match setup tabs:
+    // Home (Setup), My Gym, and Messages (hide Program, Schedule, Workouts until matched).
+    if (scopeStore.isUnlinkedClient) {
+      return [
+        { href: '/', label: 'Home' },
+        { href: '/equipment', label: 'My Gym' },
+        { href: '/messages', label: 'Messages' }
+      ];
+    }
+    return allNavItems
+      .filter((item) => !item.requiresCapability || scopeStore.hasCapability(item.requiresCapability))
+      .map((item) => {
+        if (!scopeStore.isTrainer && !scopeStore.isSupport && item.href === '/equipment') {
+          return { ...item, label: 'My Gym' };
+        }
+        return item;
+      });
+  });
 
   // Trainer: Invite / Pre-Add Client form
   let showAddClient = $state(false);
@@ -493,11 +509,11 @@
 
         <div class="topbar-right">
           <div class="global-actions">
-            {#if !scopeStore.isTrainer && !scopeStore.isSupport}
+            {#if !scopeStore.isTrainer && !scopeStore.isSupport && !scopeStore.isUnlinkedClient}
               <button type="button" class="mwap-btn mwap-btn-primary" onclick={triggerVideoCall}>
                 Call Trainer
               </button>
-            {:else if scopeStore.selectedClient}
+            {:else if scopeStore.isTrainer && scopeStore.selectedClient}
               <button type="button" class="mwap-btn mwap-btn-primary" onclick={triggerVideoCall}>
                 Call {scopeStore.selectedClient.display_name}
               </button>
@@ -547,9 +563,9 @@
               </a>
             {/each}
           </div>
-          {#if (!scopeStore.isTrainer && !scopeStore.isSupport) || scopeStore.selectedClient}
+          {#if (!scopeStore.isTrainer && !scopeStore.isSupport && !scopeStore.isUnlinkedClient) || (scopeStore.isTrainer && scopeStore.selectedClient)}
             <div class="row" style="justify-content:flex-end;">
-              {#if !scopeStore.isTrainer && !scopeStore.isSupport}
+              {#if !scopeStore.isTrainer && !scopeStore.isSupport && !scopeStore.isUnlinkedClient}
                 <button
                   type="button"
                   class="mwap-btn mwap-btn-primary compact-btn"
@@ -560,7 +576,7 @@
                 >
                   Call Trainer
                 </button>
-              {:else if scopeStore.selectedClient}
+              {:else if scopeStore.isTrainer && scopeStore.selectedClient}
                 <button
                   type="button"
                   class="mwap-btn mwap-btn-primary compact-btn"

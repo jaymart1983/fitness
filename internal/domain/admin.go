@@ -336,6 +336,7 @@ func (s *Service) handleAdminUpdateAccount(w http.ResponseWriter, r *http.Reques
 			}
 			target.TrainerID = tid
 			target.Unlinked = false
+			s.transferIntakeThreadsLocked(target.UserID, tid)
 		}
 	}
 	target.UpdatedAt = time.Now().UTC()

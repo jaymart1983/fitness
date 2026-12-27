@@ -500,13 +500,17 @@ func (s *Service) hydrateFromDB(ctx context.Context) error {
 		       preferred_gym_lat, preferred_gym_lng,
 		       opt_out_email, opt_out_sms, opt_out_chat,
 		       chat_mirror_email, chat_mirror_sms, unlinked,
-		       invited_by_trainer_id, payment_summary, updated_at
+		       invited_by_trainer_id, payment_summary,
+		       health_concerns, health_disclaimer_accepted_at,
+		       gym_type, gym_notes, gym_media_json, onboarding_completed_at,
+		       updated_at
 		FROM fitness.profiles
 	`); err != nil {
 		return fmt.Errorf("hydrate fitness.profiles: %w", err)
 	} else {
 		for rows.Next() {
 			p := &Profile{}
+			var gymMediaJSON []byte
 			if err := rows.Scan(
 				&p.UserID, &p.Email, &p.DisplayName, &p.Role, &p.PhoneNumber, &p.TrainerID,
 				&p.AvailableForCalls, &p.AIAutoReply, &p.PreferredChannels, &p.Goals, &p.Notes,
@@ -515,10 +519,16 @@ func (s *Service) hydrateFromDB(ctx context.Context) error {
 				&p.PreferredGymLat, &p.PreferredGymLng,
 				&p.OptOutEmail, &p.OptOutSMS, &p.OptOutChat,
 				&p.ChatMirrorEmail, &p.ChatMirrorSMS, &p.Unlinked,
-				&p.InvitedByTrainerID, &p.PaymentSummary, &p.UpdatedAt,
+				&p.InvitedByTrainerID, &p.PaymentSummary,
+				&p.HealthConcerns, &p.HealthDisclaimerAcceptedAt,
+				&p.GymType, &p.GymNotes, &gymMediaJSON, &p.OnboardingCompletedAt,
+				&p.UpdatedAt,
 			); err != nil {
 				rows.Close()
 				return fmt.Errorf("scan fitness.profiles: %w", err)
+			}
+			if len(gymMediaJSON) > 0 {
+				_ = json.Unmarshal(gymMediaJSON, &p.GymMedia)
 			}
 			profiles[p.UserID] = p
 		}
@@ -1393,7 +1403,10 @@ func (s *Service) flushAllToDB(ctx context.Context) error {
 				preferred_gym_lat, preferred_gym_lng,
 				opt_out_email, opt_out_sms, opt_out_chat,
 				chat_mirror_email, chat_mirror_sms, unlinked,
-				invited_by_trainer_id, payment_summary, updated_at
+				invited_by_trainer_id, payment_summary,
+				health_concerns, health_disclaimer_accepted_at,
+				gym_type, gym_notes, gym_media_json, onboarding_completed_at,
+				updated_at
 			) VALUES (
 				$1,$2,$3,$4,$5,$6,
 				$7,$8,$9,$10,$11,
@@ -1402,7 +1415,10 @@ func (s *Service) flushAllToDB(ctx context.Context) error {
 				$19,$20,
 				$21,$22,$23,
 				$24,$25,$26,
-				$27,$28,$29
+				$27,$28,
+				$29,$30,
+				$31,$32,$33::jsonb,$34,
+				$35
 			)
 			ON CONFLICT (user_id) DO UPDATE SET
 				email = EXCLUDED.email,
@@ -1432,6 +1448,12 @@ func (s *Service) flushAllToDB(ctx context.Context) error {
 				unlinked = EXCLUDED.unlinked,
 				invited_by_trainer_id = EXCLUDED.invited_by_trainer_id,
 				payment_summary = EXCLUDED.payment_summary,
+				health_concerns = EXCLUDED.health_concerns,
+				health_disclaimer_accepted_at = EXCLUDED.health_disclaimer_accepted_at,
+				gym_type = EXCLUDED.gym_type,
+				gym_notes = EXCLUDED.gym_notes,
+				gym_media_json = EXCLUDED.gym_media_json,
+				onboarding_completed_at = EXCLUDED.onboarding_completed_at,
 				updated_at = EXCLUDED.updated_at
 		`,
 			p.UserID, p.Email, p.DisplayName, normalizeProfileRole(p.Role), p.PhoneNumber, p.TrainerID,
@@ -1441,7 +1463,10 @@ func (s *Service) flushAllToDB(ctx context.Context) error {
 			p.PreferredGymLat, p.PreferredGymLng,
 			p.OptOutEmail, p.OptOutSMS, p.OptOutChat,
 			p.ChatMirrorEmail, p.ChatMirrorSMS, p.Unlinked,
-			p.InvitedByTrainerID, p.PaymentSummary, nonZeroTime(p.UpdatedAt, now),
+			p.InvitedByTrainerID, p.PaymentSummary,
+			p.HealthConcerns, p.HealthDisclaimerAcceptedAt,
+			normalizeGymType(p.GymType), p.GymNotes, marshalJSONBytes(p.GymMedia, "[]"), p.OnboardingCompletedAt,
+			nonZeroTime(p.UpdatedAt, now),
 		); err != nil {
 			return fmt.Errorf("upsert fitness.profiles(%s): %w", p.UserID, err)
 		}

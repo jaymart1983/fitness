@@ -1053,6 +1053,7 @@ func cloneProfile(p *Profile) *Profile {
 	cp.PreferredChannels = append([]string(nil), p.PreferredChannels...)
 	cp.SharedWithTrainerIDs = append([]string(nil), p.SharedWithTrainerIDs...)
 	cp.LoginHistory = append([]LoginHistoryEntry(nil), p.LoginHistory...)
+	cp.GymMedia = append([]GymMediaItem(nil), p.GymMedia...)
 	if p.PreferredGymLat != nil {
 		v := *p.PreferredGymLat
 		cp.PreferredGymLat = &v
@@ -1061,7 +1062,193 @@ func cloneProfile(p *Profile) *Profile {
 		v := *p.PreferredGymLng
 		cp.PreferredGymLng = &v
 	}
+	if p.HealthDisclaimerAcceptedAt != nil {
+		v := *p.HealthDisclaimerAcceptedAt
+		cp.HealthDisclaimerAcceptedAt = &v
+	}
+	if p.OnboardingCompletedAt != nil {
+		v := *p.OnboardingCompletedAt
+		cp.OnboardingCompletedAt = &v
+	}
 	return &cp
+}
+
+// HealthDisclaimerText is the mandatory non-HIPAA privacy notice presented to clients
+// before saving health concerns and medical considerations.
+const HealthDisclaimerText = "Privacy Notice: This app is not HIPAA-certified. Every effort is taken to keep your health information completely private and safe, and it is shared only with your assigned trainer and authorized administrators."
+
+// canViewHealthConcerns enforces strict RBAC for health_concerns & medical considerations:
+// visible ONLY to the client themselves, their assigned/shared trainer, and authorized admins.
+// Strictly DENIED to the support role, other clients, and unassigned trainers.
+func canViewHealthConcerns(actor, target *Profile) bool {
+	if actor == nil || target == nil {
+		return false
+	}
+	if isSupportProfile(actor) {
+		return false
+	}
+	if actor.UserID == target.UserID {
+		return true
+	}
+	if isAdminProfile(actor) {
+		return true
+	}
+	if !isCoachProfile(actor) {
+		return false
+	}
+	if target.Role != RoleClient || target.Unlinked || target.TrainerID == "" {
+		return false
+	}
+	return target.TrainerID == actor.UserID || slices.Contains(target.SharedWithTrainerIDs, actor.UserID)
+}
+
+func sanitizeProfileForViewer(actor, target *Profile) *Profile {
+	cp := cloneProfile(target)
+	if !canViewHealthConcerns(actor, target) {
+		cp.HealthConcerns = ""
+		cp.HealthDisclaimerAcceptedAt = nil
+	}
+	return cp
+}
+
+func normalizeGymType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "commercial":
+		return "commercial"
+	case "home":
+		return "home"
+	default:
+		return ""
+	}
+}
+
+func sanitizeGymMediaItems(items []GymMediaItem) []GymMediaItem {
+	out := make([]GymMediaItem, 0, len(items))
+	now := time.Now().UTC()
+	seen := make(map[string]bool)
+	for _, it := range items {
+		assetID := strings.TrimSpace(it.AssetID)
+		if assetID == "" || seen[assetID] {
+			continue
+		}
+		seen[assetID] = true
+		kind := strings.ToLower(strings.TrimSpace(it.Kind))
+		if kind != "video" {
+			kind = "image"
+		}
+		id := strings.TrimSpace(it.ID)
+		if id == "" {
+			id = "gmed-" + newID()[:10]
+		}
+		created := it.CreatedAt
+		if created.IsZero() {
+			created = now
+		}
+		out = append(out, GymMediaItem{
+			ID:        id,
+			AssetID:   assetID,
+			Kind:      kind,
+			Caption:   strings.TrimSpace(it.Caption),
+			CreatedAt: created.UTC(),
+		})
+	}
+	return out
+}
+
+func (s *Service) assignedTrainerSummaryLocked(client *Profile) *AssignedTrainerSummary {
+	if client == nil || client.Role != RoleClient || client.Unlinked || client.TrainerID == "" {
+		return nil
+	}
+	tr, ok := s.profiles[client.TrainerID]
+	if !ok {
+		return nil
+	}
+	return &AssignedTrainerSummary{
+		UserID:        tr.UserID,
+		DisplayName:   tr.DisplayName,
+		Email:         tr.Email,
+		AvatarAssetID: tr.AvatarAssetID,
+		StatusBadge:   tr.StatusBadge,
+	}
+}
+
+func (s *Service) clientHasEquipmentLocked(clientID string) bool {
+	for _, eq := range s.equipment {
+		if eq.ClientID == clientID {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Service) computeOnboardingStatusLocked(p *Profile) OnboardingStatus {
+	if p == nil {
+		return OnboardingStatus{TotalCount: 4, HealthDisclaimerText: HealthDisclaimerText}
+	}
+	profileComplete := strings.TrimSpace(p.DisplayName) != "" &&
+		(strings.TrimSpace(p.PhoneNumber) != "" || strings.TrimSpace(p.Address) != "")
+	goalsComplete := strings.TrimSpace(p.Goals) != ""
+	healthComplete := p.HealthDisclaimerAcceptedAt != nil
+	gymComplete := normalizeGymType(p.GymType) != "" ||
+		strings.TrimSpace(p.PreferredGymName) != "" ||
+		strings.TrimSpace(p.PreferredGymAddress) != "" ||
+		len(p.GymMedia) > 0 ||
+		s.clientHasEquipmentLocked(p.UserID)
+
+	count := 0
+	for _, ok := range []bool{profileComplete, goalsComplete, healthComplete, gymComplete} {
+		if ok {
+			count++
+		}
+	}
+	var completedAt *time.Time
+	if p.OnboardingCompletedAt != nil {
+		v := *p.OnboardingCompletedAt
+		completedAt = &v
+	}
+	return OnboardingStatus{
+		CompletedCount:       count,
+		TotalCount:           4,
+		ProfileComplete:      profileComplete,
+		GoalsComplete:        goalsComplete,
+		HealthComplete:       healthComplete,
+		GymComplete:          gymComplete,
+		CompletedAt:          completedAt,
+		HealthDisclaimerText: HealthDisclaimerText,
+	}
+}
+
+func (s *Service) refreshOnboardingCompletedLocked(p *Profile) OnboardingStatus {
+	st := s.computeOnboardingStatusLocked(p)
+	if st.CompletedCount == st.TotalCount {
+		if p.OnboardingCompletedAt == nil {
+			now := time.Now().UTC()
+			p.OnboardingCompletedAt = &now
+			st.CompletedAt = &now
+		}
+	}
+	return st
+}
+
+// transferIntakeThreadsLocked re-assigns pre-match intake message threads & messages
+// for clientID to newTrainerID so the entire pre-match conversation stays visible once matched.
+func (s *Service) transferIntakeThreadsLocked(clientID, newTrainerID string) {
+	if clientID == "" || newTrainerID == "" {
+		return
+	}
+	for _, th := range s.messageThreads {
+		if th.ClientID != clientID {
+			continue
+		}
+		if th.TrainerID == "" || th.TrainerID == "intake-queue" || th.TrainerID == "trainer-default" {
+			th.TrainerID = newTrainerID
+		}
+		for _, m := range s.messages[th.ID] {
+			if m.TrainerID == "" || m.TrainerID == "intake-queue" || m.TrainerID == "trainer-default" {
+				m.TrainerID = newTrainerID
+			}
+		}
+	}
 }
 
 func normalizePhone(s string) string {

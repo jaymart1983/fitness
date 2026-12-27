@@ -59,6 +59,15 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 				}
 			}
 		}
+		var assignedTrainer *AssignedTrainerSummary
+		var onboarding *OnboardingStatus
+		if liveProf, ok := s.profiles[prof.UserID]; ok {
+			assignedTrainer = s.assignedTrainerSummaryLocked(liveProf)
+			if liveProf.Role == RoleClient {
+				st := s.computeOnboardingStatusLocked(liveProf)
+				onboarding = &st
+			}
+		}
 		s.mu.RUnlock()
 
 		var commsProviders map[comms.Channel]string
@@ -72,6 +81,8 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 			"app":               "Fitness",
 			"slug":              "fitness",
 			"profile":           prof,
+			"assigned_trainer":  assignedTrainer,
+			"onboarding":        onboarding,
 			"capabilities":      capabilitiesForRole(prof.Role),
 			"can_preview_roles": isAdminProfile(prof) || isBootstrapAdminUser(u),
 			"sso_enabled":       ssoEnabled,
@@ -117,20 +128,37 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 				continue
 			}
 			if p.Unlinked {
-				unlinkedClients = append(unlinkedClients, ClientRosterEntry{
-					UserID:              p.UserID,
-					DisplayName:         p.DisplayName,
-					Email:               p.Email,
-					PhoneNumber:         p.PhoneNumber,
-					AvatarAssetID:       p.AvatarAssetID,
-					PreferredGymName:    p.PreferredGymName,
-					PreferredGymAddress: p.PreferredGymAddress,
-					Unlinked:            true,
-					StatusBadge:         "Unlinked",
-					Goals:               p.Goals,
-					CanAccess:           false,
-					IsOwner:             false,
-				})
+				uEquipCount := 0
+				for _, eq := range s.equipment {
+					if eq.ClientID == p.UserID {
+						uEquipCount++
+					}
+				}
+				uEntry := ClientRosterEntry{
+					UserID:                p.UserID,
+					DisplayName:           p.DisplayName,
+					Email:                 p.Email,
+					PhoneNumber:           p.PhoneNumber,
+					AvatarAssetID:         p.AvatarAssetID,
+					PreferredGymName:      p.PreferredGymName,
+					PreferredGymAddress:   p.PreferredGymAddress,
+					GymType:               p.GymType,
+					GymNotes:              p.GymNotes,
+					GymMedia:              append([]GymMediaItem(nil), p.GymMedia...),
+					Unlinked:              true,
+					StatusBadge:           "Unlinked",
+					Goals:                 p.Goals,
+					OnboardingCompletedAt: p.OnboardingCompletedAt,
+					EquipmentCount:        uEquipCount,
+					CanAccess:             false,
+					IsOwner:               false,
+				}
+				// Strict Health RBAC: only Admins (not unassigned trainers) see unlinked clients' health_concerns.
+				if canViewHealthConcerns(me, p) {
+					uEntry.HealthConcerns = p.HealthConcerns
+					uEntry.HealthDisclaimerAcceptedAt = p.HealthDisclaimerAcceptedAt
+				}
+				unlinkedClients = append(unlinkedClients, uEntry)
 				continue
 			}
 
@@ -164,6 +192,14 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 				entry.SharedWithTrainerIDs = append([]string(nil), p.SharedWithTrainerIDs...)
 				entry.StatusNote = p.StatusNote
 				entry.Goals = p.Goals
+				entry.GymType = p.GymType
+				entry.GymNotes = p.GymNotes
+				entry.GymMedia = append([]GymMediaItem(nil), p.GymMedia...)
+				entry.OnboardingCompletedAt = p.OnboardingCompletedAt
+				if canViewHealthConcerns(me, p) {
+					entry.HealthConcerns = p.HealthConcerns
+					entry.HealthDisclaimerAcceptedAt = p.HealthDisclaimerAcceptedAt
+				}
 				entry.AIAutoReply = p.AIAutoReply
 				for _, eq := range s.equipment {
 					if eq.ClientID == p.UserID {
@@ -244,6 +280,7 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 			client.StatusBadge = "On Track"
 		}
 		client.UpdatedAt = time.Now().UTC()
+		s.transferIntakeThreadsLocked(client.UserID, me.UserID)
 		snap := cloneProfile(client)
 		s.mu.Unlock()
 
@@ -462,6 +499,208 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})))
 
+	// Client Onboarding Checklist & My Gym Endpoints
+	mux.Handle("GET /api/fitness/onboarding", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, _ := auth.UserFromContext(r.Context())
+		me := s.ensureProfileWithRequest(u, r)
+		if !hasCapability(me, CapClientData) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		s.mu.RLock()
+		p := s.profiles[me.UserID]
+		var assigned *AssignedTrainerSummary
+		var status OnboardingStatus
+		var snap *Profile
+		var eqList []*EquipmentItem
+		if p != nil {
+			assigned = s.assignedTrainerSummaryLocked(p)
+			status = s.computeOnboardingStatusLocked(p)
+			snap = cloneProfile(p)
+		}
+		for _, eq := range s.equipment {
+			if eq.ClientID == me.UserID {
+				cp := *eq
+				eqList = append(eqList, &cp)
+			}
+		}
+		s.mu.RUnlock()
+		if eqList == nil {
+			eqList = []*EquipmentItem{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"profile":           snap,
+			"assigned_trainer":  assigned,
+			"onboarding":        status,
+			"equipment":         eqList,
+			"health_disclaimer": HealthDisclaimerText,
+		})
+	})))
+
+	mux.Handle("PUT /api/fitness/onboarding", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, _ := auth.UserFromContext(r.Context())
+		me := s.ensureProfileWithRequest(u, r)
+		if !hasCapability(me, CapClientData) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		var req struct {
+			DisplayName            *string         `json:"display_name"`
+			PhoneNumber            *string         `json:"phone_number"`
+			Address                *string         `json:"address"`
+			Goals                  *string         `json:"goals"`
+			HealthConcerns         *string         `json:"health_concerns"`
+			AcceptHealthDisclaimer *bool           `json:"accept_health_disclaimer"`
+			GymType                *string         `json:"gym_type"`
+			PreferredGymName       *string         `json:"preferred_gym_name"`
+			PreferredGymAddress    *string         `json:"preferred_gym_address"`
+			PreferredGymLat        *float64        `json:"preferred_gym_lat"`
+			PreferredGymLng        *float64        `json:"preferred_gym_lng"`
+			GymNotes               *string         `json:"gym_notes"`
+			GymMedia               *[]GymMediaItem `json:"gym_media"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+
+		s.mu.Lock()
+		p, ok := s.profiles[me.UserID]
+		if !ok {
+			s.mu.Unlock()
+			http.Error(w, "profile not found", http.StatusNotFound)
+			return
+		}
+		if req.HealthConcerns != nil && strings.TrimSpace(*req.HealthConcerns) != "" {
+			acceptedNow := req.AcceptHealthDisclaimer != nil && *req.AcceptHealthDisclaimer
+			if !acceptedNow && p.HealthDisclaimerAcceptedAt == nil {
+				s.mu.Unlock()
+				http.Error(w, "health privacy disclaimer must be accepted before saving health concerns", http.StatusBadRequest)
+				return
+			}
+		}
+		if req.DisplayName != nil && strings.TrimSpace(*req.DisplayName) != "" {
+			p.DisplayName = strings.TrimSpace(*req.DisplayName)
+		}
+		if req.PhoneNumber != nil {
+			p.PhoneNumber = strings.TrimSpace(*req.PhoneNumber)
+		}
+		if req.Address != nil {
+			p.Address = strings.TrimSpace(*req.Address)
+		}
+		if req.Goals != nil {
+			p.Goals = strings.TrimSpace(*req.Goals)
+		}
+		if req.AcceptHealthDisclaimer != nil && *req.AcceptHealthDisclaimer {
+			if p.HealthDisclaimerAcceptedAt == nil {
+				now := time.Now().UTC()
+				p.HealthDisclaimerAcceptedAt = &now
+			}
+		}
+		if req.HealthConcerns != nil {
+			p.HealthConcerns = strings.TrimSpace(*req.HealthConcerns)
+		}
+		if req.GymType != nil {
+			p.GymType = normalizeGymType(*req.GymType)
+		}
+		if req.PreferredGymName != nil {
+			p.PreferredGymName = strings.TrimSpace(*req.PreferredGymName)
+		}
+		if req.PreferredGymAddress != nil {
+			p.PreferredGymAddress = strings.TrimSpace(*req.PreferredGymAddress)
+		}
+		if req.PreferredGymLat != nil {
+			v := *req.PreferredGymLat
+			p.PreferredGymLat = &v
+		}
+		if req.PreferredGymLng != nil {
+			v := *req.PreferredGymLng
+			p.PreferredGymLng = &v
+		}
+		if req.GymNotes != nil {
+			p.GymNotes = strings.TrimSpace(*req.GymNotes)
+		}
+		if req.GymMedia != nil {
+			p.GymMedia = sanitizeGymMediaItems(*req.GymMedia)
+		}
+
+		autoAssigned := s.autoAssignByPhoneLocked(p)
+		if autoAssigned && p.TrainerID != "" {
+			s.transferIntakeThreadsLocked(p.UserID, p.TrainerID)
+		}
+		p.UpdatedAt = time.Now().UTC()
+		status := s.refreshOnboardingCompletedLocked(p)
+		assigned := s.assignedTrainerSummaryLocked(p)
+		snap := s.cloneProfileWithLoginsLocked(p)
+		s.mu.Unlock()
+
+		writeJSON(w, http.StatusOK, map[string]any{
+			"profile":           snap,
+			"assigned_trainer":  assigned,
+			"onboarding":        status,
+			"auto_assigned":     autoAssigned,
+			"health_disclaimer": HealthDisclaimerText,
+		})
+	})))
+
+	// Trainer / Admin inspection of a client's onboarding details, Goals, My Gym & media,
+	// and (strictly when authorized) Health Concerns. Denied to support, other clients, and unassigned trainers.
+	mux.Handle("GET /api/fitness/clients/{id}/onboarding", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, _ := auth.UserFromContext(r.Context())
+		me := s.ensureProfileWithRequest(u, r)
+		targetID := strings.TrimSpace(r.PathValue("id"))
+		if targetID == "" {
+			http.Error(w, "client id is required", http.StatusBadRequest)
+			return
+		}
+		if isSupportProfile(me) {
+			http.Error(w, "forbidden: support role cannot access client health or onboarding data", http.StatusForbidden)
+			return
+		}
+		if !isCoachProfile(me) && me.UserID != targetID {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+
+		s.mu.RLock()
+		target, ok := s.profiles[targetID]
+		if !ok {
+			s.mu.RUnlock()
+			http.Error(w, "client not found", http.StatusNotFound)
+			return
+		}
+		isAccessible := me.UserID == targetID ||
+			isAdminProfile(me) ||
+			(target.TrainerID == me.UserID || slices.Contains(target.SharedWithTrainerIDs, me.UserID)) ||
+			(isCoachProfile(me) && target.Role == RoleClient && target.Unlinked)
+		if !isAccessible {
+			s.mu.RUnlock()
+			http.Error(w, "forbidden: client not accessible", http.StatusForbidden)
+			return
+		}
+		canViewHealth := canViewHealthConcerns(me, target)
+		snap := sanitizeProfileForViewer(me, target)
+		status := s.computeOnboardingStatusLocked(target)
+		assigned := s.assignedTrainerSummaryLocked(target)
+		eqList := make([]*EquipmentItem, 0)
+		for _, eq := range s.equipment {
+			if eq.ClientID == targetID {
+				cp := *eq
+				eqList = append(eqList, &cp)
+			}
+		}
+		s.mu.RUnlock()
+
+		writeJSON(w, http.StatusOK, map[string]any{
+			"profile":                  snap,
+			"assigned_trainer":         assigned,
+			"onboarding":               status,
+			"equipment":                eqList,
+			"can_view_health_concerns": canViewHealth,
+			"health_disclaimer":        HealthDisclaimerText,
+		})
+	})))
+
 	// Account & Security Endpoints (Issue #1)
 	mux.Handle("GET /api/fitness/account", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
@@ -492,9 +731,14 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 			OptOutChat          *bool    `json:"opt_out_chat"`
 			ChatMirrorEmail     *bool    `json:"chat_mirror_email"`
 			ChatMirrorSMS       *bool    `json:"chat_mirror_sms"`
-			AvailableForCalls   *bool    `json:"available_for_calls"`
-			Goals               *string  `json:"goals"`
-			PaymentSummary      *string  `json:"payment_summary"`
+			AvailableForCalls      *bool           `json:"available_for_calls"`
+			Goals                  *string         `json:"goals"`
+			HealthConcerns         *string         `json:"health_concerns"`
+			AcceptHealthDisclaimer *bool           `json:"accept_health_disclaimer"`
+			GymType                *string         `json:"gym_type"`
+			GymNotes               *string         `json:"gym_notes"`
+			GymMedia               *[]GymMediaItem `json:"gym_media"`
+			PaymentSummary         *string         `json:"payment_summary"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
@@ -558,6 +802,30 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 		if req.Goals != nil {
 			p.Goals = strings.TrimSpace(*req.Goals)
 		}
+		if req.AcceptHealthDisclaimer != nil && *req.AcceptHealthDisclaimer {
+			if p.HealthDisclaimerAcceptedAt == nil {
+				now := time.Now().UTC()
+				p.HealthDisclaimerAcceptedAt = &now
+			}
+		}
+		if req.HealthConcerns != nil {
+			hc := strings.TrimSpace(*req.HealthConcerns)
+			if hc != "" && p.HealthDisclaimerAcceptedAt == nil {
+				s.mu.Unlock()
+				http.Error(w, "health privacy disclaimer must be accepted before saving health concerns", http.StatusBadRequest)
+				return
+			}
+			p.HealthConcerns = hc
+		}
+		if req.GymType != nil {
+			p.GymType = normalizeGymType(*req.GymType)
+		}
+		if req.GymNotes != nil {
+			p.GymNotes = strings.TrimSpace(*req.GymNotes)
+		}
+		if req.GymMedia != nil {
+			p.GymMedia = sanitizeGymMediaItems(*req.GymMedia)
+		}
 		if req.PaymentSummary != nil {
 			p.PaymentSummary = strings.TrimSpace(*req.PaymentSummary)
 		}
@@ -565,8 +833,12 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 		// If an unlinked client enters a phone number matching a trainer's pre-added invite,
 		// automatically link and assign them to that trainer!
 		autoAssigned := s.autoAssignByPhoneLocked(p)
+		if autoAssigned && p.TrainerID != "" {
+			s.transferIntakeThreadsLocked(p.UserID, p.TrainerID)
+		}
 
 		p.UpdatedAt = time.Now().UTC()
+		s.refreshOnboardingCompletedLocked(p)
 		snap := s.cloneProfileWithLoginsLocked(p)
 		s.mu.Unlock()
 
@@ -708,11 +980,18 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 
 	mux.Handle("GET /api/fitness/profiles", reqAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		u, _ := auth.UserFromContext(r.Context())
-		s.ensureProfile(u)
+		me := s.ensureProfile(u)
+		if isSupportProfile(me) {
+			http.Error(w, "forbidden: support role cannot list client profiles", http.StatusForbidden)
+			return
+		}
 		s.mu.RLock()
 		out := make([]*Profile, 0, len(s.profiles))
 		for _, p := range s.profiles {
-			out = append(out, cloneProfile(p))
+			if !isCoachProfile(me) && p.UserID != me.UserID {
+				continue
+			}
+			out = append(out, sanitizeProfileForViewer(me, p))
 		}
 		s.mu.RUnlock()
 		writeJSON(w, http.StatusOK, map[string]any{"profiles": out})

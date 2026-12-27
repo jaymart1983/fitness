@@ -34,6 +34,7 @@ type MessageThreadView struct {
 	ClientOptOutChat   bool       `json:"client_opt_out_chat"`
 	ClientMirrorEmail  bool       `json:"client_mirror_email"`
 	ClientMirrorSMS    bool       `json:"client_mirror_sms"`
+	IsIntake           bool       `json:"is_intake,omitempty"`
 	Unanswered         bool       `json:"unanswered"`
 	Messages           []*Message `json:"messages"`
 }
@@ -111,10 +112,28 @@ func (s *Service) registerMessageRoutes(mux *http.ServeMux) {
 		me := s.ensureProfile(u)
 
 		clientID, groupID := parseScopeQuery(r)
-		allowed, code, msg := s.resolveScopeClientIDs(me, clientID, groupID)
-		if code != http.StatusOK {
-			http.Error(w, msg, code)
-			return
+		var allowed map[string]bool
+		if clientID != "" && isCoachProfile(me) && s.isUnlinkedClient(clientID) {
+			allowed = map[string]bool{clientID: true}
+		} else {
+			var code int
+			var msg string
+			allowed, code, msg = s.resolveScopeClientIDs(me, clientID, groupID)
+			if code != http.StatusOK {
+				http.Error(w, msg, code)
+				return
+			}
+		}
+		// Coaches/Admins viewing aggregate inbox (All Clients) also see Pre-Match Intake threads
+		// from unlinked clients awaiting trainer assignment.
+		if isCoachProfile(me) && clientID == "" && groupID == "" {
+			s.mu.RLock()
+			for _, p := range s.profiles {
+				if p.Role == RoleClient && p.Unlinked {
+					allowed[p.UserID] = true
+				}
+			}
+			s.mu.RUnlock()
 		}
 		channelFilter := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("channel")))
 
@@ -145,8 +164,10 @@ func (s *Service) registerMessageRoutes(mux *http.ServeMux) {
 			slices.SortFunc(copiedMsgs, func(a, b *Message) int { return a.CreatedAt.Compare(b.CreatedAt) })
 
 			unanswered := isThreadUnanswered(th, copiedMsgs)
+			isIntake := th.TrainerID == "intake-queue" || (cli != nil && cli.Unlinked)
 			view := MessageThreadView{
 				MessageThread: *th,
+				IsIntake:      isIntake,
 				Unanswered:    unanswered,
 				Messages:      copiedMsgs,
 			}
@@ -267,21 +288,46 @@ func (s *Service) registerMessageRoutes(mux *http.ServeMux) {
 				return
 			}
 			trainerID := me.TrainerID
-			if trainerID == "" {
-				trainerID = "trainer-default"
+			subject := strings.TrimSpace(req.Subject)
+			isPreMatchIntake := me.Unlinked || trainerID == ""
+			if isPreMatchIntake {
+				trainerID = "intake-queue"
+				if subject == "" {
+					subject = "Pre-Match Intake"
+				}
 			}
 			msg, th := s.appendClientMessage(r.Context(), me, trainerID, sendMessageOptions{
 				Channel:   "chat",
-				Subject:   strings.TrimSpace(req.Subject),
+				Subject:   subject,
 				Body:      body,
 				InWorkout: req.InWorkout,
 				SessionID: strings.TrimSpace(req.SessionID),
 				Priority:  strings.TrimSpace(req.Priority),
 			})
+			if isPreMatchIntake && s.deps.Notify != nil {
+				s.mu.RLock()
+				var adminIDs []string
+				for _, p := range s.profiles {
+					if isAdminProfile(p) {
+						adminIDs = append(adminIDs, p.UserID)
+					}
+				}
+				s.mu.RUnlock()
+				for _, aid := range adminIDs {
+					s.deps.Notify.Send(r.Context(), notify.Notification{
+						UserID:  aid,
+						Title:   fmt.Sprintf("Pre-Match Intake Message from %s", me.DisplayName),
+						Body:    body,
+						LinkURL: "/messages",
+						Level:   "info",
+					})
+				}
+			}
 			writeJSON(w, http.StatusCreated, map[string]any{
-				"sent":    []*Message{msg},
-				"thread":  th,
-				"skipped": []SkippedRecipient{},
+				"sent":      []*Message{msg},
+				"thread":    th,
+				"is_intake": isPreMatchIntake,
+				"skipped":   []SkippedRecipient{},
 			})
 			return
 		}
@@ -321,7 +367,7 @@ func (s *Service) registerMessageRoutes(mux *http.ServeMux) {
 		sent := make([]*Message, 0, len(targetIDs))
 		skipped := make([]SkippedRecipient, 0)
 		for _, cid := range targetIDs {
-			if !s.canAccessClient(me, cid) {
+			if !s.canAccessClient(me, cid) && !(isCoachProfile(me) && s.isUnlinkedClient(cid)) {
 				http.Error(w, "forbidden: client not accessible", http.StatusForbidden)
 				return
 			}
@@ -1337,9 +1383,19 @@ func (s *Service) appendClientMessage(ctx context.Context, client *Profile, trai
 	return &msgCopy, &thCopy
 }
 
+func (s *Service) isUnlinkedClient(clientID string) bool {
+	if clientID == "" {
+		return false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	p, ok := s.profiles[clientID]
+	return ok && p.Role == RoleClient && p.Unlinked
+}
+
 func (s *Service) ensureThreadLocked(trainerID, clientID, channel, subject string, now time.Time) *MessageThread {
 	for _, th := range s.messageThreads {
-		if th.ClientID == clientID && th.Channel == channel && (th.TrainerID == trainerID || trainerID == "") {
+		if th.ClientID == clientID && th.Channel == channel && (th.TrainerID == trainerID || trainerID == "" || th.TrainerID == "intake-queue") {
 			if th.Subject == "" && subject != "" {
 				th.Subject = subject
 			}
