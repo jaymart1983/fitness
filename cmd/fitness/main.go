@@ -72,7 +72,7 @@ func main() {
 	mcpSrv.SetServerInfo(mcp.ServerInfo{
 		Name:        cfg.AppSlug,
 		Title:       cfg.AppName,
-		Version:     "0.9.3",
+		Version:     "0.10.0",
 		Description: "Personal training coaching workspace for workouts, programs, schedules, equipment, and omnichannel client messaging.",
 	})
 
@@ -109,6 +109,18 @@ func main() {
 
 	commsSvc := comms.NewService(cfg, logger)
 	commsSvc.RegisterRoutes(mux, authSvc)
+
+	// Deliver transactional email verification links/codes and password-reset emails
+	// via the live Telnyx comms service when opt-in password auth is enabled.
+	authSvc.SetEmailSender(func(ctx context.Context, to, subject, body string) error {
+		_, err := commsSvc.Send(ctx, comms.OutboundMessage{
+			Channel: comms.ChannelEmail,
+			To:      to,
+			Subject: subject,
+			Body:    body,
+		})
+		return err
+	})
 
 	rtcSvc := rtc.NewService(cfg, broker)
 	rtcSvc.RegisterRoutes(mux, authSvc)

@@ -47,6 +47,9 @@ Add these Authorized Redirect URIs to the shared **Google OAuth 2.0 Web Client**
   - The Google Cloud **OAuth Consent Screen** MUST be **Published ("In Production")** so non-Test-User Gmail accounts can sign in and self-register.
   - Both `FITNESS_TURNSTILE_SITE_KEY` and `FITNESS_TURNSTILE_SECRET_KEY` are **required** when `FITNESS_AUTH_ALLOW_PUBLIC_SIGNUP=true` (fail-closed startup guard).
   - Self-registered Google-verified users are inserted into `auth.users` with canonical role `member` and automatically created in `fitness.profiles` as `client` (`unlinked = true`), appearing under **Unlinked Clients** for Trainers/Admins to claim.
+- **Email + Password Registration (`FITNESS_AUTH_PASSWORD_ENABLED=true`):**
+  - Allows any non-Google email user to register and sign in with PBKDF2-SHA256 passwords after proving email ownership via a single-use verification link or 6-digit code delivered through the live **Telnyx Email (`comms`)** integration.
+  - Requires Cloudflare Turnstile (`FITNESS_TURNSTILE_SITE_KEY` + `FITNESS_TURNSTILE_SECRET_KEY`) and live Telnyx email env vars (`FITNESS_TELNYX_API_KEY`, `FITNESS_TELNYX_FROM_EMAIL`).
 
 ---
 
@@ -69,6 +72,7 @@ HOMELAB_GOOGLE_CLIENT_SECRET=    # Google OIDC Client Secret
 FITNESS_AUTH_ALLOWED_EMAILS=     # Comma-separated allowed user, trainer, and admin emails (optional when FITNESS_AUTH_ALLOW_PUBLIC_SIGNUP=true and FITNESS_AUTH_ADMIN_EMAILS is set)
 FITNESS_AUTH_ADMIN_EMAILS=       # Comma-separated initial Administrator emails (grants Fitness admin role automatically on login)
 FITNESS_AUTH_ALLOW_PUBLIC_SIGNUP=false # Set to true (requires Turnstile keys + Google OAuth Consent Screen Published 'In Production') to allow any verified Google account to self-register as an unlinked Fitness client
+FITNESS_AUTH_PASSWORD_ENABLED=false    # Set to true (requires Turnstile keys + Telnyx email) to enable email verification (link + 6-digit code) + PBKDF2 password sign-in/registration
 FITNESS_AUTH_DEFAULT_ROLE=member # Canonical auth.users base role (must remain 'member'; Fitness profiles default non-admins to 'client')
 FITNESS_ADMIN_EMAILS=            # Optional additional comma-separated Fitness Administrator emails (same auto-promotion)
 FITNESS_AUTH_SSO_TRUSTED_ISSUERS= # Optional comma-separated trusted Ed25519 SSO issuer origins for /auth/sso/handoff
