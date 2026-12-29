@@ -72,7 +72,7 @@ func main() {
 	mcpSrv.SetServerInfo(mcp.ServerInfo{
 		Name:        cfg.AppSlug,
 		Title:       cfg.AppName,
-		Version:     "0.10.3",
+		Version:     "0.10.4",
 		Description: "Personal training coaching workspace for workouts, programs, schedules, equipment, and omnichannel client messaging.",
 	})
 
