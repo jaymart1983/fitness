@@ -527,6 +527,7 @@
               accountHref="/account#account"
               notificationsHref="/account#notifications"
               unreadNotifications={scopeStore.unreadNotificationsCount}
+              version={scopeStore.meResponse?.version}
               extraUserItems={scopeStore.canPreviewRoles
                 ? [
                     {
