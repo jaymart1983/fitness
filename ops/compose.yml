@@ -3,13 +3,14 @@ name: fitness
 services:
   db:
     image: postgres:16-alpine
+    profiles: ["standalone"]
     restart: unless-stopped
     labels:
       net.unraid.docker.icon: "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/postgres.png"
     environment:
       POSTGRES_DB: fitness
       POSTGRES_USER: fitness_owner
-      POSTGRES_PASSWORD: ${FITNESS_DB_PASSWORD:?}
+      POSTGRES_PASSWORD: ${FITNESS_DB_PASSWORD:-}
     volumes:
       - /mnt/cache/appdata/fitness/pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -29,9 +30,6 @@ services:
     labels:
       net.unraid.docker.icon: "${FITNESS_APP_URL}/icon-192.png"
       net.unraid.docker.webui: "${FITNESS_APP_URL}"
-    depends_on:
-      db:
-        condition: service_healthy
     read_only: true
     tmpfs:
       - /tmp
@@ -60,7 +58,7 @@ services:
       AUTH_SSO_ISSUER_ENABLED: ${FITNESS_AUTH_SSO_ISSUER_ENABLED:-false}
       TURNSTILE_SITE_KEY: ${FITNESS_TURNSTILE_SITE_KEY:-}
       TURNSTILE_SECRET_KEY: ${FITNESS_TURNSTILE_SECRET_KEY:-}
-      DATABASE_URL: postgres://fitness_app:${FITNESS_DB_APP_PASSWORD:?}@db:5432/fitness?sslmode=disable
+      DATABASE_URL: postgres://fitness_app:${FITNESS_DB_APP_PASSWORD:?}@${FITNESS_DB_HOST:-homelab-postgres}:5432/fitness?sslmode=disable
       GEMINI_API_KEY: ${FITNESS_GEMINI_API_KEY:-}
       COMMS_SMS_PROVIDER: ${FITNESS_COMMS_SMS_PROVIDER:-telnyx}
       COMMS_EMAIL_PROVIDER: ${FITNESS_COMMS_EMAIL_PROVIDER:-telnyx}
@@ -74,9 +72,16 @@ services:
       MEDIA_DIR: /data/media
     volumes:
       - /mnt/main/data/fitness:/data/media
+    networks:
+      default: {}
+      homelab-db: {}
+      homelab-ingress:
+        aliases:
+          - fitness-app
 
   cloudflared:
     image: cloudflare/cloudflared:latest
+    profiles: ["standalone"]
     restart: unless-stopped
     labels:
       net.unraid.docker.icon: "https://cdn.jsdelivr.net/gh/homarr-labs/dashboard-icons/png/cloudflare.png"
@@ -84,4 +89,10 @@ services:
       - app
     command: tunnel --no-autoupdate run
     environment:
-      TUNNEL_TOKEN: ${FITNESS_CLOUDFLARE_TUNNEL_TOKEN:?}
+      TUNNEL_TOKEN: ${FITNESS_CLOUDFLARE_TUNNEL_TOKEN:-}
+
+networks:
+  homelab-db:
+    external: true
+  homelab-ingress:
+    external: true
