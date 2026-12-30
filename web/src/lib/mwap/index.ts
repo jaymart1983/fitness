@@ -50,7 +50,11 @@ export {
 export { default as ProfileMenu, type ProfileMenuItem } from './components/ProfileMenu.svelte';
 export { default as AvatarCropModal } from './components/AvatarCropModal.svelte';
 export { default as AccountSecurityPanel } from './components/AccountSecurityPanel.svelte';
-export { default as ProfileSettingsPanel } from './components/ProfileSettingsPanel.svelte';
+export {
+	default as ProfileSettingsPanel,
+	type ProfileSettingsTab,
+	type ProfileSettingsTabIcon
+} from './components/ProfileSettingsPanel.svelte';
 export { default as PwaInstallBanner } from './components/PwaInstallBanner.svelte';
 export { default as SignInCard } from './components/SignInCard.svelte';
 export { default as SafeMarkdown } from './components/SafeMarkdown.svelte';
