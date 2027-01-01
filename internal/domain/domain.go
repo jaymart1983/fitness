@@ -80,14 +80,9 @@ func Register(mux *http.ServeMux, deps Dependencies) *Service {
 	if deps.Logger == nil {
 		deps.Logger = slog.Default()
 	}
-	var apiKey, model string
-	if deps.Config != nil {
-		apiKey = deps.Config.GeminiAPIKey
-		model = deps.Config.GeminiModel
-	}
 	svc := &Service{
 		deps:              deps,
-		gemini:            NewGeminiClient(apiKey, model),
+		gemini:            NewGeminiClientFromConfig(deps.Config),
 		gymSearch:         newGymSearchService(),
 		profiles:          make(map[string]*Profile),
 		groups:            make(map[string]*ClientGroup),
@@ -759,7 +754,7 @@ func (s *Service) wirePlatformHooks() {
 
 			clientCtx := s.buildClientContextString(client.UserID)
 			replyText, err := s.gemini.DraftTrainerReply(
-				ctx,
+				withAIScope(ctx, trainerID, room.ID),
 				trainerSamples,
 				clientCtx,
 				strings.Join(recentLines, "\n"),

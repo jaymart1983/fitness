@@ -1,35 +1,143 @@
 package domain
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/jaymart1983/homelab-ops/platform/pkg/ai"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/auth"
+	"github.com/jaymart1983/homelab-ops/platform/pkg/config"
 )
 
+type aiScopeContextKey struct{}
+
+type aiCallScope struct {
+	UserID   string
+	ThreadID string
+}
+
+// withAIScope attaches explicit per-user and optional thread scope for background AI calls
+// (such as chat reply drafting) where no HTTP request auth user is in ctx.
+func withAIScope(ctx context.Context, userID, threadID string) context.Context {
+	return context.WithValue(ctx, aiScopeContextKey{}, aiCallScope{
+		UserID:   strings.TrimSpace(userID),
+		ThreadID: strings.TrimSpace(threadID),
+	})
+}
+
+func resolveAIScope(ctx context.Context) (userID, threadID string) {
+	if ctx == nil {
+		return "", ""
+	}
+	if sc, ok := ctx.Value(aiScopeContextKey{}).(aiCallScope); ok {
+		userID = sc.UserID
+		threadID = sc.ThreadID
+	}
+	if userID == "" {
+		if u, ok := auth.UserFromContext(ctx); ok && u != nil {
+			userID = strings.TrimSpace(u.ID)
+		}
+	}
+	return userID, threadID
+}
+
 // GeminiClient performs multimodal equipment scanning, form evaluation, and
-// trainer-style chat reply drafting via the Gemini REST API.
+// trainer-style chat reply drafting via platform/pkg/ai (AI_PROVIDER=agy with
+// automatic Gemini REST fallback).
 type GeminiClient struct {
 	APIKey     string
 	Model      string
+	AppSlug    string
+	AIConfig   ai.Config
 	HTTPClient *http.Client
 }
 
-// NewGeminiClient constructs a GeminiClient (falls back to helpful structured heuristics if APIKey is empty).
+// NewGeminiClient constructs a GeminiClient (falls back to helpful structured heuristics if no AI provider is configured).
 func NewGeminiClient(apiKey, model string) *GeminiClient {
 	if strings.TrimSpace(model) == "" {
-		model = "gemini-2.5-flash"
+		model = ai.DefaultGeminiModel
 	}
 	return &GeminiClient{
 		APIKey:     strings.TrimSpace(apiKey),
 		Model:      model,
-		HTTPClient: &http.Client{Timeout: 45 * time.Second},
+		AppSlug:    "fitness",
+		HTTPClient: &http.Client{Timeout: 60 * time.Second},
 	}
+}
+
+// NewGeminiClientFromConfig constructs a GeminiClient backed by platform/pkg/ai configuration
+// (supporting AI_PROVIDER=agy, AI_BRIDGE_URL/AI_BRIDGE_TOKEN, and GEMINI_API_KEY fallback).
+func NewGeminiClientFromConfig(cfg *config.Config) *GeminiClient {
+	aiCfg := ai.FromPlatformConfig(cfg)
+	appSlug := aiCfg.AppSlug
+	if appSlug == "" {
+		appSlug = "fitness"
+	}
+	model := aiCfg.GeminiModel
+	if model == "" {
+		model = ai.DefaultGeminiModel
+	}
+	return &GeminiClient{
+		APIKey:     aiCfg.GeminiAPIKey,
+		Model:      model,
+		AppSlug:    appSlug,
+		AIConfig:   aiCfg,
+		HTTPClient: &http.Client{Timeout: 60 * time.Second},
+	}
+}
+
+func (g *GeminiClient) effectiveAIConfig() ai.Config {
+	base := ai.LoadConfig()
+	if g == nil {
+		return base
+	}
+	out := base
+	if strings.TrimSpace(g.AIConfig.Provider) != "" {
+		out.Provider = g.AIConfig.Provider
+	}
+	if strings.TrimSpace(g.AIConfig.BridgeURL) != "" {
+		out.BridgeURL = g.AIConfig.BridgeURL
+	}
+	if strings.TrimSpace(g.AIConfig.BridgeToken) != "" {
+		out.BridgeToken = g.AIConfig.BridgeToken
+	}
+	if strings.TrimSpace(g.AIConfig.GeminiAPIKey) != "" {
+		out.GeminiAPIKey = g.AIConfig.GeminiAPIKey
+	}
+	if strings.TrimSpace(g.APIKey) != "" {
+		out.GeminiAPIKey = strings.TrimSpace(g.APIKey)
+	}
+	if strings.TrimSpace(g.AIConfig.GeminiModel) != "" {
+		out.GeminiModel = g.AIConfig.GeminiModel
+	}
+	if strings.TrimSpace(g.Model) != "" {
+		out.GeminiModel = strings.TrimSpace(g.Model)
+	}
+	if strings.TrimSpace(g.AIConfig.GeminiBaseURL) != "" {
+		out.GeminiBaseURL = g.AIConfig.GeminiBaseURL
+	}
+	if strings.TrimSpace(g.AppSlug) != "" {
+		out.AppSlug = g.AppSlug
+	} else if out.AppSlug == "" {
+		out.AppSlug = "fitness"
+	}
+	return out
+}
+
+// IsConfigured reports whether either AI_PROVIDER=agy (bridge) or GEMINI_API_KEY is configured.
+func (g *GeminiClient) IsConfigured() bool {
+	if g == nil {
+		return ai.IsConfigured("")
+	}
+	if g.effectiveAIConfig().IsConfigured() {
+		return true
+	}
+	return ai.IsConfigured(g.APIKey)
 }
 
 // DetectedEquipment represents one parsed piece of gym/home equipment.
@@ -45,12 +153,12 @@ type MediaBlob struct {
 	Data        []byte
 }
 
-// AnalyzeEquipmentMedia uses Gemini multimodal vision to extract a structured equipment inventory
+// AnalyzeEquipmentMedia uses multimodal AI vision to extract a structured equipment inventory
 // from one or more gym photos or walkthrough videos so clients never have to type it manually.
 func (g *GeminiClient) AnalyzeEquipmentMedia(ctx context.Context, blobs []MediaBlob, notes string) ([]DetectedEquipment, error) {
-	if g.APIKey == "" {
+	if !g.IsConfigured() {
 		return []DetectedEquipment{
-			{Name: "Adjustable Dumbbells", Category: "Free Weights", Details: "Detected from uploaded gym media (set GEMINI_API_KEY for live vision parsing)"},
+			{Name: "Adjustable Dumbbells", Category: "Free Weights", Details: "Detected from uploaded gym media (configure AI_PROVIDER=agy or GEMINI_API_KEY for live vision parsing)"},
 			{Name: "Flat / Incline Bench", Category: "Benches & Racks", Details: "Standard adjustable weight bench"},
 			{Name: "Resistance Bands", Category: "Accessories", Details: "Loop or handle resistance bands"},
 		}, nil
@@ -93,13 +201,13 @@ func (g *GeminiClient) AnalyzeEquipmentMedia(ctx context.Context, blobs []MediaB
 
 // EvaluateFormMedia analyzes a client's workout form photo/video against the workout's coaching cues.
 func (g *GeminiClient) EvaluateFormMedia(ctx context.Context, workoutTitle string, cues []string, clientNotes string, blob *MediaBlob) (string, error) {
-	if g.APIKey == "" {
+	if !g.IsConfigured() {
 		cueText := "neutral spine, controlled tempo, full range of motion"
 		if len(cues) > 0 {
 			cueText = strings.Join(cues, "; ")
 		}
 		return fmt.Sprintf(
-			"**AI Form Check Summary (%s)**\n\n- **Strengths:** Consistent setup and stable base.\n- **Cues to Watch:** Focus on %s.\n- **Suggested Trainer Follow-Up:** Ask how the last 2 reps felt and consider a slight load adjustment if bracing broke down.\n\n*(Configure GEMINI_API_KEY for live multimodal video/photo form analysis.)*",
+			"**AI Form Check Summary (%s)**\n\n- **Strengths:** Consistent setup and stable base.\n- **Cues to Watch:** Focus on %s.\n- **Suggested Trainer Follow-Up:** Ask how the last 2 reps felt and consider a slight load adjustment if bracing broke down.\n\n*(Configure AI_PROVIDER=agy or GEMINI_API_KEY for live multimodal video/photo form analysis.)*",
 			workoutTitle, cueText,
 		), nil
 	}
@@ -132,7 +240,7 @@ func (g *GeminiClient) EvaluateFormMedia(ctx context.Context, workoutTitle strin
 // DraftTrainerReply generates a response to a client's question modeled on the trainer's
 // prior chat history (style/voice), the client's equipment profile, and recent conversation context.
 func (g *GeminiClient) DraftTrainerReply(ctx context.Context, trainerPriorReplies []string, clientContext string, recentThread string, incomingMsg string) (string, error) {
-	if g.APIKey == "" {
+	if !g.IsConfigured() {
 		return fmt.Sprintf(
 			"Thanks for the update! Based on your current plan and available equipment, let's adjust today's session slightly so you stay comfortable and consistent. Reply here or tap Video Call if you want me to watch a quick set live. (Re: %q)",
 			truncate(incomingMsg, 90),
@@ -165,7 +273,6 @@ func (g *GeminiClient) DraftTrainerReply(ctx context.Context, trainerPriorReplie
 }
 
 func (g *GeminiClient) generate(ctx context.Context, parts []map[string]any, jsonMode bool) (string, error) {
-	endpoint := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", g.Model, g.APIKey)
 	reqBody := map[string]any{
 		"contents": []map[string]any{
 			{"role": "user", "parts": parts},
@@ -176,37 +283,34 @@ func (g *GeminiClient) generate(ctx context.Context, parts []map[string]any, jso
 			"responseMimeType": "application/json",
 		}
 	}
-	raw, _ := json.Marshal(reqBody)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	payloadBytes, err := json.Marshal(reqBody)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := g.HTTPClient.Do(req)
+
+	effCfg := g.effectiveAIConfig()
+	appSlug := effCfg.AppSlug
+	if appSlug == "" {
+		appSlug = "fitness"
+	}
+	userID, threadID := resolveAIScope(ctx)
+
+	raw, err := ai.DoGeminiGenerateContent(ctx, ai.GeminiCallOptions{
+		Config:       effCfg,
+		AppSlug:      appSlug,
+		UserID:       userID,
+		ThreadID:     threadID,
+		GeminiAPIKey: effCfg.GeminiAPIKey,
+		HTTPClient:   g.HTTPClient,
+	}, g.Model, payloadBytes)
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if resp.StatusCode >= 300 {
-		return "", fmt.Errorf("gemini http %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	var parsed struct {
-		Candidates []struct {
-			Content struct {
-				Parts []struct {
-					Text string `json:"text"`
-				} `json:"parts"`
-			} `json:"content"`
-		} `json:"candidates"`
-	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	text, err := ai.ExtractGeminiText(raw.Body)
+	if err != nil {
 		return "", err
 	}
-	if len(parsed.Candidates) == 0 || len(parsed.Candidates[0].Content.Parts) == 0 {
-		return "", fmt.Errorf("empty gemini response")
-	}
-	return strings.TrimSpace(parsed.Candidates[0].Content.Parts[0].Text), nil
+	return strings.TrimSpace(text), nil
 }
 
 func stripCodeFence(s string) string {
