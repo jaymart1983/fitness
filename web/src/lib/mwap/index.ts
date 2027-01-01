@@ -57,6 +57,8 @@ export {
 } from './components/ProfileSettingsPanel.svelte';
 export { default as PwaInstallBanner } from './components/PwaInstallBanner.svelte';
 export { default as SignInCard } from './components/SignInCard.svelte';
+export { default as AiChatComposer, type AiComposerModel } from './components/AiChatComposer.svelte';
+export { default as AiThreadPanel } from './components/AiThreadPanel.svelte';
 export { default as SafeMarkdown } from './components/SafeMarkdown.svelte';
 export { default as ChatPanel, type ChatRoom, type ChatMessage } from './components/ChatPanel.svelte';
 export { default as VideoCallOverlay, type RtcCall } from './components/VideoCallOverlay.svelte';

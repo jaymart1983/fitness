@@ -22,6 +22,8 @@
     --hover: light-dark(#eef2f7, #1e293b);
     --danger: light-dark(#b91c1c, #f87171);
     --danger-bg: light-dark(#fef2f2, #3b1219);
+    --warn: light-dark(#b45309, #fbbf24);
+    --warn-bg: light-dark(#fffbeb, #3b2a0c);
     --ok: light-dark(#0f766e, #2dd4bf);
     --ok-bg: light-dark(#ecfdf5, #092c29);
     --info: var(--accent);
