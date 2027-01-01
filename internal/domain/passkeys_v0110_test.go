@@ -126,6 +126,7 @@ func TestV0110PasskeysOTPTOTPAndInviteRoutesMounted(t *testing.T) {
 		t.Fatalf("GET /auth/config failed: %d %s", cfgRec.Code, cfgRec.Body.String())
 	}
 	var authCfg struct {
+		GoogleEnabled   bool `json:"google_enabled"`
 		PasskeyEnabled  bool `json:"passkey_enabled"`
 		EmailOTPEnabled bool `json:"email_otp_enabled"`
 		SMSOTPEnabled   bool `json:"sms_otp_enabled"`
@@ -134,8 +135,15 @@ func TestV0110PasskeysOTPTOTPAndInviteRoutesMounted(t *testing.T) {
 	if err := json.Unmarshal(cfgRec.Body.Bytes(), &authCfg); err != nil {
 		t.Fatalf("decode /auth/config: %v", err)
 	}
-	if !authCfg.PasskeyEnabled || !authCfg.EmailOTPEnabled || !authCfg.SMSOTPEnabled || !authCfg.TOTPEnabled {
-		t.Fatalf("expected all v0.11.0 flags enabled on /auth/config, got %+v", authCfg)
+	if !authCfg.GoogleEnabled || !authCfg.PasskeyEnabled || !authCfg.EmailOTPEnabled || !authCfg.SMSOTPEnabled || !authCfg.TOTPEnabled {
+		t.Fatalf("expected all v0.11.0/v0.13.0 flags enabled on /auth/config, got %+v", authCfg)
+	}
+
+	// Verify /internal/auth/policy-refresh is mounted through MountProtectedAuthRoutes (not 404).
+	polRec := httptest.NewRecorder()
+	mux.ServeHTTP(polRec, httptest.NewRequest(http.MethodPost, "/internal/auth/policy-refresh", nil))
+	if polRec.Code == http.StatusNotFound {
+		t.Fatalf("expected /internal/auth/policy-refresh to be mounted, got 404")
 	}
 
 	// 2. Seed admin + member sessions and verify /api/me/passkeys, /api/me/totp/begin,
