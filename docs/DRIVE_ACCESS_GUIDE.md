@@ -88,7 +88,10 @@ FITNESS_TURNSTILE_SECRET_KEY=    # Optional Cloudflare Turnstile secret key (nev
 FITNESS_DB_PASSWORD=             # fitness_owner (migrations & backups)
 FITNESS_DB_APP_PASSWORD=         # fitness_app (least-privilege runtime)
 FITNESS_CLOUDFLARE_TUNNEL_TOKEN=
-FITNESS_GEMINI_API_KEY=          # Multimodal equipment scan, form check & trainer AI drafts
+AI_PROVIDER=auto                 # auto (default: agy bridge with Gemini fallback) | agy | gemini
+AI_BRIDGE_URL=                   # Optional internal agy-chat-bridge URL (e.g. http://agy-homelab:8787)
+AI_BRIDGE_TOKEN=                 # Optional Bearer token for AI_BRIDGE_URL
+FITNESS_GEMINI_API_KEY=          # Fallback / standalone Gemini key for multimodal scan, form check & AI drafts
 
 # All-in-One Telnyx (SMS, MMS, WhatsApp, and Email under 1 API key)
 FITNESS_COMMS_SMS_PROVIDER=telnyx

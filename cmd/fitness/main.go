@@ -72,7 +72,7 @@ func main() {
 	mcpSrv.SetServerInfo(mcp.ServerInfo{
 		Name:        cfg.AppSlug,
 		Title:       cfg.AppName,
-		Version:     "0.13.1",
+		Version:     "0.14.0",
 		Description: "Personal training coaching workspace for workouts, programs, schedules, equipment, and omnichannel client messaging.",
 	})
 
@@ -84,10 +84,7 @@ func main() {
 	broker := sse.NewBroker()
 	broker.RegisterRoutes(mux, authSvc)
 
-	var aiProvider aithread.Provider = &aithread.EchoProvider{}
-	if cfg.GeminiAPIKey != "" {
-		aiProvider = aithread.NewGeminiProvider(cfg.GeminiAPIKey, cfg.GeminiModel)
-	}
+	aiProvider := aithread.NewDefaultProvider(cfg)
 	aiSvc := aithread.NewService(aiProvider, broker, "You are the coaching AI assistant for Fitness. Help trainers evaluate form, build programs from available client equipment, and draft encouraging client messages.")
 	aiSvc.RegisterRoutes(mux, authSvc)
 

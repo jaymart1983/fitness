@@ -94,6 +94,7 @@ func (s *Service) registerShellRoutes(mux *http.ServeMux) {
 			"pending_checks":    pendingChecks,
 			"unlinked_count":    unlinkedCount,
 			"comms_providers":   commsProviders,
+			"ai_enabled":        s.gemini.IsConfigured(),
 		})
 	})))
 
