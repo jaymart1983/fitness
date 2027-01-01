@@ -51,6 +51,7 @@ func newSSOTestHandler(t *testing.T, trustedIssuers []string, turnstileToken str
 		SessionKey:         []byte("0123456789abcdef0123456789abcdef0123456789abcdef"),
 		GoogleClientID:     "test-client-id",
 		GoogleClientSecret: "test-client-secret",
+		GoogleAuthEnabled:  true,
 		AllowedEmails: map[string]struct{}{
 			"owner.sso@example.com":   {},
 			"coach.sso@example.com":   {},
